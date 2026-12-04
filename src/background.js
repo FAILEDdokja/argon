@@ -536,7 +536,7 @@ async function query(raw, tabId) {
   }
 
   // Open tabs are always ahead of bookmarks and history, in most-recently-used order.
-  const max = 5;
+  const max = 7;
   for (const t of matchedTabs) {
     if (rows.length >= max) break;
     add(tabRow(t));

@@ -74,7 +74,7 @@
     color-scheme: dark;
   }
 }
-.backdrop { position: fixed; inset: 0; background: var(--dim); }
+.backdrop { position: fixed; inset: 0; background: var(--dim); backdrop-filter: blur(3px); -webkit-backdrop-filter: blur(3px); }
 /* Dead center, at a fixed height, so the field never moves as results come and go. */
 .panel {
   position: fixed; left: 50%; top: 50%; transform: translate(-50%, -50%);
@@ -330,6 +330,11 @@ input::selection { background: color-mix(in srgb, var(--accent) 38%, transparent
   function fillField() {
     const r = rows[sel];
     if (!r) return;
+    if (r.kind === 'tab') {
+      input.value = '';
+      input.setSelectionRange(0, 0);
+      return;
+    }
     if (sel === 0 && r.complete && rowsFor === typed) {
       input.value = typed + r.complete.slice(typed.length);
       input.setSelectionRange(typed.length, input.value.length, 'backward');
