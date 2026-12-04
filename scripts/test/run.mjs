@@ -29,8 +29,12 @@ try {
     await add('https://www.youtube.com/watch?v=dQw4w9WgXcQ');
     await add('https://github.com/chengxii-lii/argon', 2);
     await add('https://github.com/chengxii-lii/argon/releases', 4);
+    await add('https://example.com/', 2);
+    await add('https://example.org/', 2);
+    await chrome.bookmarks.create({ title: 'Example Bookmarked Page', url: 'https://example.net/bookmarked' });
     for (const q of ['how to center a div', 'how to cook rice', 'weather rochester'])
       await add('https://www.google.com/search?q=' + encodeURIComponent(q).replace(/%20/g, '+'));
+    await add('https://example.com/history');
     index = null; indexing = null; await warm(); return true;
   })()`);
 
@@ -39,22 +43,56 @@ try {
   await sleep(1500);
   const otherTab = await b.background(`chrome.tabs.query({ url: 'https://example.org/*' }).then((t) => t[0]?.id)`);
 
-  await test('Ctrl+T opens the palette on the page, with recent tabs and history', async () => {
+  await test('The manifest preserves the browser New Tab page', async () => {
+    const manifest = await b.background('chrome.runtime.getManifest()');
+    check(!manifest.chrome_url_overrides?.newtab, 'Argon does not override Ctrl+T', manifest.chrome_url_overrides);
+    check(manifest.commands?.['toggle-palette']?.suggested_key?.default === 'Alt+Space', 'manifest suggests Alt+Space', manifest.commands);
+    check(!manifest.commands?.['open-palette'], 'the old Ctrl+T command is removed', manifest.commands);
+    const shortcut = await b.background(`chrome.commands.getAll().then((cs) => cs.find((c) => c.name === 'toggle-palette'))`);
+    check(shortcut?.shortcut === 'Alt+Space', 'Chromium registered Alt+Space for the new command', shortcut);
+    const native = await b.background(`chrome.tabs.create({ url: 'chrome://newtab/' }).then((t) => ({ id: t.id, url: t.pendingUrl || t.url }))`);
+    check(native.url === 'chrome://newtab/', 'a normal New Tab URL can be opened', native);
+    await b.background(`chrome.tabs.remove(${native.id})`);
+  });
+
+  await test('Alt+Space opens the palette without changing tabs or page URL', async () => {
     await p.toggle();
     const s = await p.until((x) => x.rows.length > 0);
     check(s.open, 'palette is open');
     check(s.rows[0]?.kind === 'tab' && /Example Domain/.test(s.rows[0].text), 'the tab you were just on comes first', s.rows[0]);
     check(s.rows.length <= 7, 'at most 7 rows', s.rows.length);
+    const before = await b.background(`chrome.tabs.query({}).then((ts) => [ts.length, ts.find((t) => t.id === ${await p.tabId()})?.url])`);
+    await p.toggle();
+    const closed = await p.palette();
+    const after = await b.background(`chrome.tabs.query({}).then((ts) => [ts.length, ts.find((t) => t.id === ${await p.tabId()})?.url])`);
+    check(!closed.open, 'the same shortcut closes it', closed.open);
+    check(JSON.stringify(before) === JSON.stringify(after), 'toggling keeps tab count and URL unchanged', [before, after]);
   });
 
-  await test('Typing autofills a site from history, then Google, then suggestions', async () => {
+  await test('Open tabs rank ahead of bookmarks, which rank ahead of history', async () => {
+    await p.toggle();
+    await p.type('example');
+    const s = await p.until((x) => x.rows.some((r) => r.kind === 'bookmark') && x.rows.some((r) => r.kind === 'page' && r.removable));
+    const ranked = s.rows.filter((r) => r.kind === 'tab' || r.kind === 'bookmark' || (r.kind === 'page' && r.removable))
+      .map((r) => r.kind === 'page' ? 'history' : r.kind);
+    check(ranked.indexOf('tab') < ranked.indexOf('bookmark'), 'open tab precedes bookmark', ranked);
+    check(ranked.indexOf('bookmark') < ranked.indexOf('history'), 'bookmark precedes browsing history', ranked);
+    check(s.rows.some((r) => r.kind === 'tab' && /Example Domain/.test(r.text)), 'matching tab is searchable by title', s.rows.map((r) => r.text));
+    await p.clear();
+    await p.type('org');
+    const byUrl = await p.until((x) => x.rows[0]?.kind === 'tab');
+    check(byUrl.rows[0]?.kind === 'tab' && /example\.org/.test(byUrl.rows[0].text), 'matching tab is searchable by URL', byUrl.rows[0]);
+    await p.key('Escape');
+  });
+
+  await test('Google and suggestions precede history results', async () => {
     await p.type('you');
-    const s = await p.until((x) => x.rows[0]?.text.startsWith('youtube.com'));
-    const f = await p.field();
-    check(f?.[0] === 'youtube.com' && f[1] === 3 && f[2] === 11, 'field shows "you|tube.com" with the rest selected', f);
+    const s = await p.until((x) => x.rows.some((r) => r.kind === 'history' || r.kind === 'page'));
     const g = kinds(s).indexOf('google');
-    check(g > 0, 'the Google search row is listed', kinds(s));
-    check(kinds(s).slice(0, g).every((k) => ['url', 'page', 'history', 'tab'].includes(k)), 'only history and tabs come before Google', kinds(s));
+    const h = s.rows.findIndex((r) => r.kind === 'history' || (r.kind === 'page' && r.removable));
+    check(g >= 0, 'the Google search row is listed', kinds(s));
+    check(h < 0 || g < h, 'Google search precedes browsing history', kinds(s));
+    check(kinds(s).slice(g + 1, h < 0 ? undefined : h).every((k) => k === 'suggest'), 'search suggestions also precede history', kinds(s));
     check(s.rows.length <= 7, 'at most 7 rows', s.rows.length);
   });
 
@@ -76,13 +114,12 @@ try {
     check(t.sel === 0, 'Tab from the bottom wraps to the top', t.sel);
   });
 
-  await test('Past searches autofill', async () => {
+  await test('Past searches remain available below the Google search', async () => {
     await p.clear();
     await p.type('how to ce');
-    const s = await p.until((x) => x.rows[0]?.text.startsWith('how to center a div'));
-    check(s.rows[0]?.kind === 'history', 'the past search comes first', s.rows[0]);
-    const f = await p.field();
-    check(f?.[0] === 'how to center a div', 'and fills the field', f);
+    const s = await p.until((x) => x.rows.some((r) => r.text.startsWith('how to center a div')));
+    const history = s.rows.findIndex((r) => r.kind === 'history' && r.text.startsWith('how to center a div'));
+    check(history > s.rows.findIndex((r) => r.kind === 'google'), 'the past search follows Google', s.rows.map((r) => r.text));
   });
 
   await test('Shift+Delete forgets a past search', async () => {
@@ -152,21 +189,21 @@ try {
     check(!(await p.palette()).open, 'Esc closes with focus in the page');
   });
 
-  await test('Ctrl+T opens on key release, without waiting for the background', async () => {
-    await sleep(800); // right after a toggle, a key release is that toggle's own Ctrl+T
+  await test('Alt+Space opens on key release, without waiting for the background', async () => {
+    await sleep(800);
     await p.eval(`document.querySelectorAll('input').forEach((i) => i.remove()); 1`);
-    await b.background(`chrome.storage.local.set({ shortcut: 'Ctrl+T' })`); // what you'd set in chrome://extensions/shortcuts
+    await b.background(`chrome.storage.local.set({ shortcut: 'Alt+Space' })`); // what you'd set in chrome://extensions/shortcuts
     await sleep(100);
-    // The browser swallows Ctrl+T's key press; the page only sees Ctrl go down and T come up.
-    await p.key('Control', {}, { up: false });
-    await p.key('t', { ctrl: true }, { down: false });
+    // If the desktop/browser delivers the release, the page can open before the worker responds.
+    await p.key('Alt', {}, { up: false });
+    await p.key('Space', { alt: true }, { down: false });
     let s = await p.palette();
-    check(s.open, 'opens on the T key release');
-    // ...and the late message from the background for that same Ctrl+T doesn't close it again.
+    check(s.open, 'opens on the Space key release');
+    // ...and the late message from the background for that same shortcut doesn't close it again.
     await p.toggle();
     s = await p.palette();
     check(s.open, 'the late background message is ignored');
-    await p.key('Control', {}, { down: false });
+    await p.key('Alt', {}, { down: false });
     await p.key('Escape');
   });
 
@@ -266,22 +303,30 @@ try {
     check(!(await p.palette()).open, 'the palette closed');
   });
 
-  await test('Ctrl+T on a blank tab swaps in argon\'s new tab, palette open', async () => {
+  await test('A restricted browser page does not create a fallback tab', async () => {
+    const before = await b.background('chrome.tabs.query({}).then((ts) => ts.length)');
+    const id = await b.background(`chrome.tabs.create({ url: 'chrome://settings/' }).then((t) => t.id)`);
+    await sleep(300);
+    const count = await b.background('chrome.tabs.query({}).then((ts) => ts.length)');
+    await b.background(`chrome.tabs.get(${id}).then(toggle)`);
+    await sleep(300);
+    const after = await b.background('chrome.tabs.query({}).then((ts) => ts.length)');
+    check(count === before + 1, 'only the requested restricted page tab was added', [before, count]);
+    check(after === count, 'palette activation adds no fallback tab', [count, after]);
+    await b.background(`chrome.tabs.remove(${id})`);
+  });
+
+  await test('The old Argon New Tab page is not used as a shortcut fallback', async () => {
     const id = await b.background(`chrome.tabs.create({ url: 'about:blank' }).then((t) => t.id)`);
     await sleep(500);
     await b.background(`chrome.tabs.get(${id}).then(toggle)`);
     await sleep(800);
     const tabs = await b.background(`chrome.tabs.query({}).then((ts) => ts.map((t) => ({ id: t.id, url: t.pendingUrl || t.url })))`);
-    check(!tabs.some((t) => t.id === id), 'the blank tab is gone', tabs);
-    check(tabs.some((t) => t.url.endsWith('/src/newtab.html')), 'argon\'s new tab took its place', tabs);
-    const nt = await b.page(`chrome-extension://${b.extensionId}/src/newtab.html#palette`, { mark: false });
-    const s = await nt.until((x) => x.open);
-    check(s.open, 'with the palette open');
-    await nt.closeTarget();
-    await b.background(`chrome.tabs.query({}).then((ts) => chrome.tabs.remove(ts.filter((t) => (t.pendingUrl || t.url).includes('/src/newtab.html')).map((t) => t.id)))`);
+    check(tabs.some((t) => t.id === id), 'the existing blank tab stays in place', tabs);
+    check(!tabs.some((t) => t.url.endsWith('/src/newtab.html')), 'no Argon New Tab fallback was created', tabs);
   });
 
-  await test('argon\'s new tab shows the shortcut, and the palette opens on it', async () => {
+  await test('The retired custom New Tab page is not the browser default', async () => {
     const nt = await b.page(`chrome-extension://${b.extensionId}/src/newtab.html`, { mark: false });
     await sleep(500);
     const line = await nt.eval(`document.getElementById('rest').textContent`);
@@ -289,13 +334,13 @@ try {
     check((await nt.eval(`getComputedStyle(document.documentElement).backgroundImage`)).includes('newtab.jpg'), 'over the gradient');
     await nt.toggle();
     const s = await nt.until((x) => x.open);
-    check(s.open, 'the palette opens on the new tab');
+    check(s.open, 'the page can still be opened directly when explicitly requested');
     await nt.closeTarget();
   });
 
   await other.closeTarget();
 
-  await test('Ctrl+W never closes your last tab: you land on argon\'s new tab instead', async () => {
+  await test('Ctrl+W never closes your last tab: it lands on the browser New Tab page', async () => {
     // Down to this one tab, in one window.
     const mine = await p.tabId();
     await b.background(`chrome.tabs.query({}).then((ts) => chrome.tabs.remove(ts.filter((t) => t.id !== ${mine}).map((t) => t.id)))`);
@@ -303,7 +348,7 @@ try {
     await b.background(`chrome.tabs.get(${mine}).then(closeTab)`);
     await sleep(600);
     let tabs = await b.background(`chrome.tabs.query({}).then((ts) => ts.map((t) => t.pendingUrl || t.url))`);
-    check(tabs.length === 1 && /newtab/.test(tabs[0]), 'the last page closed and the new tab took its place', tabs);
+    check(tabs.length === 1 && tabs[0] === 'chrome://newtab/', 'the browser New Tab page took its place', tabs);
     await b.background(`chrome.tabs.query({}).then((ts) => closeTab(ts[0]))`);
     await sleep(300);
     tabs = await b.background(`chrome.tabs.query({}).then((ts) => ts.map((t) => t.pendingUrl || t.url))`);

@@ -1,4 +1,4 @@
-// argon background worker: opens the palette on the current tab, ranks history, resolves !bangs, fetches
+// argon background worker: toggles the palette on the current tab, ranks open tabs, bookmarks and history, resolves !bangs, fetches
 // Google suggestions and opens whatever you pick.
 
 const PALETTE_FILE = 'src/palette.js';
@@ -6,9 +6,8 @@ const BANGS_URL = 'https://services.helium.imput.net/bangs.json'; // the same li
 const BANGS_MAX_AGE = 3 * 24 * 3600e3;
 const DAY = 24 * 3600e3;
 
-const NEWTAB = chrome.runtime.getURL('src/newtab.html');
 const isBlank = (url = '') =>
-  /^(chrome|edge|brave|helium):\/\/(newtab|new-tab-page)\b/.test(url) || url === 'about:blank' || url === '' || url.startsWith(NEWTAB);
+  /^(chrome|edge|brave|helium):\/\/(newtab|new-tab-page)\b/.test(url) || url === 'about:blank' || url === '';
 
 // ---------- Opening the palette ----------
 
@@ -16,21 +15,20 @@ chrome.commands.onCommand.addListener(onShortcut);
 async function onShortcut(cmd, tab) {
   tab ??= (await chrome.tabs.query({ active: true, lastFocusedWindow: true }))[0];
   if (cmd === 'close-tab') return tab?.pinned ? undefined : closeTab(tab); // pinned tabs are safe from Ctrl+W
-  if (cmd !== 'open-palette') return;
+  if (cmd !== 'toggle-palette') return;
   toggle(tab);
   saveShortcut();
 }
 
-// Ctrl+W (once you bind it to argon): closing the last tab of your last window would quit Helium, so you land on
-// argon's new tab instead, and that one stays put. Every other tab closes as usual.
+// Ctrl+W (once you bind it to argon): closing the last tab of your last window would quit Helium, so the browser's
+// normal New Tab page takes its place. Every other tab closes as usual.
 async function closeTab(tab) {
   if (!tab) return;
-  // Ctrl+W never closes a window: its last page turns into argon's new tab, and that new tab stays.
+  // Ctrl+W never closes a window: its last page turns into the browser's normal new tab, and that tab stays.
   const [tabs, win] = await Promise.all([chrome.tabs.query({ windowId: tab.windowId }), chrome.windows.get(tab.windowId)]);
   if (tabs.length > 1 || win.type !== 'normal') return chrome.tabs.remove(tab.id);
   if (isBlank(tab.pendingUrl || tab.url)) return;
-  // Opened by its own address, not chrome://newtab/, so the page gets focus instead of the address bar: Ctrl+T then opens the palette right there.
-  await chrome.tabs.create({ windowId: tab.windowId, url: NEWTAB });
+  await chrome.tabs.create({ windowId: tab.windowId, url: 'chrome://newtab/' });
   await chrome.tabs.remove(tab.id);
 }
 chrome.action.onClicked.addListener(toggle);
@@ -39,10 +37,9 @@ chrome.runtime.onInstalled.addListener(({ reason }) => {
   if (reason === 'install') chrome.tabs.create({ url: chrome.runtime.getURL('src/welcome.html') });
 });
 
-// Pages watch for your shortcut's key being let go (the browser swallows the key press itself), so they can open
-// the palette without waiting for this worker to wake up. They need to know which key that is.
+// Pages watch for the configured shortcut where the browser delivers its key release.
 async function saveShortcut() {
-  const cmd = (await chrome.commands.getAll()).find((c) => c.name === 'open-palette');
+  const cmd = (await chrome.commands.getAll()).find((c) => c.name === 'toggle-palette');
   const shortcut = cmd?.shortcut || '';
   const { shortcut: saved } = await chrome.storage.local.get('shortcut');
   if (saved !== shortcut) await chrome.storage.local.set({ shortcut });
@@ -57,23 +54,13 @@ async function toggle(tab) {
   warm(); // load history while you start typing
   if (reply === 'ok') return;
 
-  // A blank tab the browser opened keeps the keyboard in the address bar, where no page can reach it. Nothing to
-  // lose there, so swap it for argon's new tab opened by its own address, which does get the keyboard, palette open.
-  if (isBlank(tab.pendingUrl || tab.url)) {
-    await chrome.tabs.create({ windowId: tab.windowId, index: tab.index, pinned: tab.pinned, url: NEWTAB + '#palette' });
-    return chrome.tabs.remove(tab.id).catch(() => {});
-  }
   // You're typing in the address bar (or other browser UI) of a real page: stay there.
   if (reply === 'nofocus') return;
 
   // Pages opened before argon was installed or updated don't have it yet: inject it, and it opens itself.
   try {
     await chrome.scripting.executeScript({ target: { tabId: tab.id, frameIds: [0] }, files: [PALETTE_FILE] });
-  } catch {
-    // The browser's own pages, the Web Store and PDFs can't be drawn on by any extension: open argon's new tab
-    // next to it instead, palette ready.
-    chrome.tabs.create({ windowId: tab.windowId, index: tab.index + 1, url: NEWTAB + '#palette' });
-  }
+  } catch { /* Restricted pages cannot host the palette; leave the browser exactly as it is. */ }
 }
 
 // ---------- Messages from the palette ----------
@@ -424,6 +411,7 @@ const searchRow = (e) => ({
 });
 const pageRow = (e) => ({ kind: 'page', title: e.title || cleanUrl(e.url), subtitle: e.title ? cleanUrl(e.url) : '', url: e.url, fill: e.url, removable: true });
 const tabRow = (t) => ({ kind: 'tab', title: t.title || cleanUrl(t.url), subtitle: cleanUrl(t.url), url: t.url, fill: t.url, tabId: t.tabId, windowId: t.windowId });
+const bookmarkRow = (e) => ({ kind: 'bookmark', title: e.title || cleanUrl(e.url), subtitle: cleanUrl(e.url), url: e.url, fill: e.url });
 const googleRow = (q) => ({ kind: 'google', title: q, subtitle: 'Google Search', url: googleUrl(q), fill: q });
 
 // ---------- Open tabs ----------
@@ -433,16 +421,33 @@ let tabsCache = null;
 for (const ev of [chrome.tabs.onCreated, chrome.tabs.onRemoved, chrome.tabs.onUpdated, chrome.tabs.onActivated,
   chrome.tabs.onReplaced, chrome.tabs.onAttached, chrome.tabs.onDetached]) ev.addListener(() => { tabsCache = null; });
 
-// Every open page except the one you're on, as history-like entries, most recently used first.
+// Every open page except the one you're on, most recently used first.
 async function openTabs(tabId) {
   const tabs = await (tabsCache ??= chrome.tabs.query({}));
   const out = [];
   for (const t of tabs) {
     if (t.id === tabId || isBlank(t.url) || !t.url) continue;
     const e = entry({ url: t.url, title: t.title, visitCount: 1, lastVisitTime: t.lastAccessed || 0 });
-    if (e && !e.search) out.push({ ...e, tabId: t.id, windowId: t.windowId });
+    if (e) out.push({ ...e, tabId: t.id, windowId: t.windowId });
   }
   return out.sort((a, b) => b.last - a.last);
+}
+
+let bookmarksCache = null;
+for (const ev of [chrome.bookmarks.onCreated, chrome.bookmarks.onChanged, chrome.bookmarks.onMoved,
+  chrome.bookmarks.onRemoved, chrome.bookmarks.onImportEnded]) ev.addListener(() => { bookmarksCache = null; });
+async function bookmarks() {
+  const tree = await (bookmarksCache ??= chrome.bookmarks.getTree());
+  const out = [];
+  const visit = (nodes) => nodes.forEach((n) => {
+    if (n.url) {
+      const e = entry({ url: n.url, title: n.title });
+      if (e) out.push(e);
+    }
+    if (n.children) visit(n.children);
+  });
+  visit(tree);
+  return out;
 }
 
 // ---------- Building results ----------
@@ -463,24 +468,21 @@ async function query(raw, tabId) {
   const phrase = trimmed.toLowerCase();
   const terms = phrase.split(' ');
   const now = Date.now();
-  const [items, tabs, origin] = await Promise.all([historyItems(trimmed), openTabs(tabId), here()]);
+  const [items, tabs, saved, origin] = await Promise.all([historyItems(trimmed), openTabs(tabId), bookmarks(), here()]);
   const scored = [];
   for (const e of items) {
     const m = matchScore(terms, phrase, e);
     if (m) scored.push({ e, score: m + 0.8 * frecency(e, now) });
   }
-  // Open tabs that match rank with your history, a little ahead of it.
-  for (const t of tabs) {
-    const m = matchScore(terms, phrase, t);
-    if (m) scored.push({ e: t, score: m + 6 + 3 * Math.exp(-(now - t.last) / DAY) });
-  }
   scored.sort((a, b) => b.score - a.score);
+  const matchedTabs = tabs.filter((t) => matchScore(terms, phrase, t));
+  const matchedBookmarks = saved.filter((e) => matchScore(terms, phrase, e));
 
   // A page that's already open is switched to instead of opened a second time.
   const openAt = new Map();
   for (const t of tabs) if (!openAt.has(t.cl)) openAt.set(t.cl, t);
   const asTab = (r) => {
-    if (r.kind !== 'page' && r.kind !== 'url') return r;
+    if (!['page', 'url', 'bookmark'].includes(r.kind)) return r;
     const t = openAt.get(cleanUrl(r.url).toLowerCase());
     return t ? { ...tabRow(t), complete: r.complete } : r;
   };
@@ -519,32 +521,43 @@ async function query(raw, tabId) {
   // A full address you typed that you've been to (or have open) goes first, exactly as typed: no autofill.
   const typedUrl = looksLikeUrl(trimmed) ? cleanUrl(toUrl(trimmed)).toLowerCase() : null;
   const exact = typedUrl && (openAt.get(typedUrl) || scored.find((s) => s.e.cl === typedUrl)?.e);
-  if (exact) add(exact.tabId ? tabRow(exact) : pageRow(exact));
+  if (exact) add(exact.tabId ? tabRow(exact) : { ...pageRow(exact), priority: true });
 
   // Otherwise, typing what you'd normally type in the address bar: autofill it from history. A site you
   // have open ("you" -> youtube.com) switches to that tab.
   const fill = !exact && autofill(trimmed, phrase, scored.filter((s) => !s.e.tabId).map((s) => s.e), now);
+  let autofillRow = null;
   if (fill) {
     const host = fill.kind === 'url' && fill.title;
     const tab = host && tabs.find((t) => t.host === host);
-    add(tab ? { ...tabRow(tab), complete: fill.complete } : fill);
+    const row = tab ? { ...tabRow(tab), complete: fill.complete } : fill;
+    if (row.kind === 'tab') add(row);
+    else autofillRow = row;
   }
 
-  // Everything else: open tabs, past searches and pages, best first.
+  // Open tabs are always ahead of bookmarks and history, in most-recently-used order.
   const max = 5;
-  for (const { e } of scored) {
+  for (const t of matchedTabs) {
     if (rows.length >= max) break;
-    add(e.tabId ? tabRow(e) : e.search ? searchRow(e) : pageRow(e));
+    add(tabRow(t));
   }
-
+  for (const e of matchedBookmarks) {
+    if (rows.length >= max) break;
+    add(bookmarkRow(e));
+  }
   if (typedUrl) {
     const url = toUrl(trimmed);
     const row = { kind: 'url', title: trimmed, subtitle: 'Open address', url, fill: trimmed };
     if (add(row) && !fill && !exact) rows.unshift(rows.pop()); // a typed address with nothing to fill opens first
   }
 
-  // And always: search Google for it.
+  // Search suggestions follow current tabs and bookmarks; browsing history is secondary.
   rows.push(googleRow(trimmed));
+  if (autofillRow && rows.length < 7) add(autofillRow);
+  for (const { e } of scored) {
+    if (rows.length >= 7) break;
+    add(e.search ? searchRow(e) : pageRow(e));
+  }
 
   // A command you're clearly naming ("dupl" -> Duplicate Tab) comes right after.
   const named = !typedUrl && !answer && namedCommand(phrase, origin);
@@ -561,11 +574,22 @@ async function recent(tabId) {
   ]);
   const rows = [];
   const seen = new Set(here?.url ? ['u:' + cleanUrl(here.url).toLowerCase()] : []);
-  for (const t of tabs.slice(0, 3)) {
+  const add = (row) => {
+    const key = 'u:' + cleanUrl(row.url).toLowerCase();
+    if (seen.has(key)) return;
+    seen.add(key);
+    rows.push(row);
+  };
+  for (const t of tabs) {
+    if (rows.length >= 7) break;
     seen.add('u:' + t.cl);
     rows.push(tabRow(t));
   }
-  const openAt = new Map(tabs.map((t) => [t.cl, t]));
+  const saved = await bookmarks();
+  for (const e of saved) {
+    if (rows.length >= 7) break;
+    add(bookmarkRow(e));
+  }
   for (const h of items) {
     if (rows.length >= 7) break;
     const e = entry(h);
@@ -573,7 +597,7 @@ async function recent(tabId) {
     const key = e.search ? 's:' + e.tl : 'u:' + e.cl;
     if (seen.has(key)) continue;
     seen.add(key);
-    rows.push(e.search ? searchRow(e) : openAt.has(e.cl) ? tabRow(openAt.get(e.cl)) : pageRow(e));
+    rows.push(e.search ? searchRow(e) : pageRow(e));
   }
   return rows;
 }

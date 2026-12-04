@@ -56,19 +56,19 @@
     <img src="../icons/icon128.png" alt="">
     <div>
       <h1>argon</h1>
-      <p>Ctrl+T opens a command palette right on the page you're on.</p>
+      <p>Alt+Space toggles a floating palette on the page you're on.</p>
     </div>
   </header>
 
   <section class="card">
-    <h2>Set Ctrl+T (and Ctrl+W)</h2>
-    <p>Browsers don't let an extension take Ctrl+T on its own, so it's one quick step:</p>
+    <h2>Set Alt+Space (and optional Ctrl+W)</h2>
+    <p>Argon leaves Ctrl+T to Helium's normal New Tab page. Check the shortcut in Chromium's extension settings:</p>
     <ol>
       <li>Open the shortcuts page with the button below.</li>
-      <li>Find <b>argon</b> → “Open the palette”, click the pencil and press <kbd>Ctrl</kbd> <kbd>T</kbd>.</li>
-      <li>Optional: “Close tab, but never a pinned or last one” → <kbd>Ctrl</kbd> <kbd>W</kbd>. Pinned tabs stay put, and closing your last tab lands on argon’s new tab instead of quitting Helium.</li>
+      <li>Find <b>argon</b> → “Toggle the floating palette”, click the pencil and press <kbd>Alt</kbd> <kbd>Space</kbd>.</li>
+      <li>Optional: “Close tab, but never a pinned or last one” → <kbd>Ctrl</kbd> <kbd>W</kbd>. Pinned tabs stay put, and closing your last tab opens Helium's normal New Tab page.</li>
     </ol>
-    <p class="note">If another extension already uses a shortcut, clear it there first.</p>
+    <p class="note">On Linux, the desktop may reserve Alt+Space for the window menu or moving a window. If the shortcut is unavailable or intercepted, choose another free shortcut here (for example Ctrl+Shift+Space).</p>
     <div class="status" id="status"><span class="dot"></span><span id="status-text">Checking…</span></div>
     <div class="status" id="status-w"><span class="dot"></span><span id="status-w-text">Checking…</span></div>
     <button id="shortcuts" type="button">Open shortcuts page</button>
@@ -78,7 +78,7 @@
     <h2>Using the palette</h2>
     <table>
       <tr><td><kbd>Tab</kbd> / <kbd>Shift</kbd> <kbd>Tab</kbd></td><td>Move through suggestions (also <kbd>↑</kbd> <kbd>↓</kbd>)</td></tr>
-      <tr><td><kbd>Enter</kbd></td><td>Open in a new tab, like Ctrl+T used to</td></tr>
+      <tr><td><kbd>Enter</kbd></td><td>Open in a new tab</td></tr>
       <tr><td><kbd>Shift</kbd> <kbd>Enter</kbd></td><td>Open in this tab</td></tr>
       <tr><td><kbd>Ctrl</kbd> <kbd>Enter</kbd></td><td>Open in a background tab</td></tr>
       <tr><td><kbd>Alt</kbd> <kbd>Enter</kbd></td><td>Search Google for exactly what you typed</td></tr>

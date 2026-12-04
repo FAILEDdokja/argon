@@ -1,5 +1,12 @@
 # Changelog
 
+## v1.6
+
+- **Native New Tab.** Removed Argon's New Tab override so Ctrl+T opens Helium's page. Palette activation no longer replaces blank tabs or opens fallback tabs on restricted pages.
+- **Floating palette.** Alt+Space toggles the palette independently; it can be remapped in Chromium's extension shortcut settings. The command ID changed so the prior Ctrl+T assignment is dropped on upgrade. Linux desktop shortcuts may intercept Alt+Space.
+- **Tab-first results.** Matching open tabs rank by recent use, followed by bookmarks and browsing history. Duplicate pages switch to their open tab; results show source badges.
+- **Bookmarks.** Added the local bookmarks permission so bookmark results can be searched without sending data off-device.
+
 ## v1.5
 
 - **Command mode.** Type `>` or `-` for tab and window commands: pin, duplicate, mute, reload, close, copy link (plain or Markdown), picture-in-picture, move to new window, reopen closed tab, close others / to the right, unload inactive tabs, zoom, incognito, and Helium's settings pages. Typing a command's name works without the `>` too.

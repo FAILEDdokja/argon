@@ -1,5 +1,5 @@
-// argon's command palette. Loaded into every page as it starts (so Ctrl+T opens it instantly), injected into
-// pages that were open before argon was installed, and run by argon's own new tab page.
+// argon's floating command palette. Loaded into every page as it starts and injected into
+// pages that were open before argon was installed.
 (() => {
   const old = window.__argon;
   if (old) {
@@ -246,7 +246,9 @@ input::selection { background: color-mix(in srgb, var(--accent) 38%, transparent
       action.innerHTML = ICON.enter;
       action.prepend(r.action || ACTION[r.kind] || 'Open');
       li.append(iconFor(r), text, action);
-      if (r.kind === 'tab') li.append(Object.assign(document.createElement('span'), { className: 'badge', textContent: 'Tab' }));
+      if (r.kind === 'tab' || r.kind === 'bookmark' || r.kind === 'history' || (r.kind === 'page' && r.removable)) li.append(Object.assign(document.createElement('span'), {
+        className: 'badge', textContent: r.kind === 'tab' ? 'Tab' : r.kind === 'bookmark' ? 'Bookmark' : 'History'
+      }));
       frag.append(li);
     });
     list.replaceChildren(frag);
@@ -261,13 +263,13 @@ input::selection { background: color-mix(in srgb, var(--accent) 38%, transparent
     if (scroll) els[sel]?.scrollIntoView({ block: 'nearest' });
   }
 
-  // History first, then the Google search, then Google's suggestions (minus anything already listed).
+  // Keep open tabs and bookmarks first, search suggestions next, and browsing history last.
   function merge() {
     // Picture-in-picture only where there's a video to float.
     const usable = local.filter((r) => r.id !== 'pip' || document.querySelector('video'));
     // Command mode lists every command; the list scrolls.
     if (COMMAND_MODE.test(typed.trim())) return usable;
-    const seen = new Set(usable.map((r) => (r.kind === 'url' || r.kind === 'page' || r.kind === 'tab' ? 'u:' + r.url.replace(/\/$/, '')
+    const seen = new Set(usable.map((r) => (['url', 'page', 'tab', 'bookmark'].includes(r.kind) ? 'u:' + r.url.replace(/\/$/, '')
       : r.kind === 'answer' ? 'a' : 's:' + r.title.toLowerCase())));
     const extra = remote.filter((r) => {
       const key = r.kind === 'url' ? 'u:' + r.url.replace(/\/$/, '') : r.kind === 'answer' ? 'a' : 's:' + r.title.toLowerCase();
@@ -278,7 +280,9 @@ input::selection { background: color-mix(in srgb, var(--accent) 38%, transparent
     // A calculator answer goes right under the Google search.
     const answer = extra.filter((r) => r.kind === 'answer');
     const rest = extra.filter((r) => r.kind !== 'answer');
-    return [...usable, ...answer, ...rest].slice(0, MAX_ROWS);
+    const history = usable.filter((r) => !r.priority && (r.kind === 'history' || (r.kind === 'page' && r.removable)));
+    const primary = usable.filter((r) => !history.includes(r));
+    return [...primary, ...answer, ...rest, ...history].slice(0, MAX_ROWS);
   }
 
   function show(keepSel) {
@@ -592,7 +596,7 @@ input::selection { background: color-mix(in srgb, var(--accent) 38%, transparent
     host.style.setProperty('display', 'none', 'important');
   }
 
-  // Returns false when the page doesn't have keyboard focus (you pressed Ctrl+T in the address bar): no page can
+  // Returns false when the page doesn't have keyboard focus (the browser toolbar has focus): no page can
   // take focus from the browser's toolbar, so the address bar keeps it.
   function toggle() {
     lastToggle = performance.now();
@@ -608,7 +612,7 @@ input::selection { background: color-mix(in srgb, var(--accent) 38%, transparent
 
   function onMessage(msg, _sender, reply) {
     if (msg?.type !== 'toggle') return;
-    // Already opened when the shortcut's key was let go: this is the same Ctrl+T arriving late.
+    // Already opened when the shortcut's key was let go: this is the same shortcut arriving late.
     if (performance.now() - selfOpened < 1000) {
       selfOpened = -1e9;
       return void reply('ok');
@@ -626,7 +630,7 @@ input::selection { background: color-mix(in srgb, var(--accent) 38%, transparent
     chrome.storage.onChanged.addListener(onStorage);
   } catch { /* disconnected */ }
 
-  // Keep argon's background awake while you're using this tab, so Ctrl+T never waits on it starting up.
+  // Keep argon's background awake while you're using this tab, so palette activation is responsive.
   // Only the tab you're looking at does this: one tiny message every 20 seconds.
   function ping() {
     if (document.visibilityState === 'visible' && document.hasFocus()) send({ type: 'ping' });
@@ -653,13 +657,13 @@ input::selection { background: color-mix(in srgb, var(--accent) 38%, transparent
   window.__argon = { alive, destroy, toggle };
   document.querySelectorAll?.('argon-palette').forEach((el) => el !== host && el.remove());
 
-  // argon's new tab, opened by Ctrl+T in place of a blank tab the keyboard couldn't reach: open right away.
+  // Legacy direct-link support for the retired custom New Tab page.
   if (location.protocol === 'chrome-extension:' && location.hash === '#palette') {
     history.replaceState(null, '', location.pathname);
     open();
     return true;
   }
-  // Loaded with the page (as it starts loading): wait for Ctrl+T. Injected later by Ctrl+T itself, on a page
-  // that was open before argon was installed: open right away, in the same step.
+  // Loaded with the page (as it starts loading): wait for the configured shortcut. Injected later by that
+  // shortcut on a page that was open before argon was installed: open right away, in the same step.
   return document.readyState === 'loading' ? true : toggle();
 })();

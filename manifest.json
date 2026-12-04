@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
   "name": "argon",
-  "version": "1.5",
-  "description": "Ctrl+T opens a fast command palette on the page you're on: history first, then Google. Made for Helium, with its !bangs.",
+  "version": "1.6",
+  "description": "Alt+Space opens a fast command palette on the page you're on. Made for Helium, with its !bangs.",
   "minimum_chrome_version": "116",
   "icons": {
     "16": "icons/icon16.png",
@@ -10,7 +10,7 @@
     "48": "icons/icon48.png",
     "128": "icons/icon128.png"
   },
-  "permissions": ["history", "tabs", "scripting", "storage", "favicon", "sessions"],
+  "permissions": ["history", "bookmarks", "tabs", "scripting", "storage", "favicon", "sessions"],
   "host_permissions": ["<all_urls>"],
   "background": {
     "service_worker": "src/background.js"
@@ -24,26 +24,23 @@
     }
   ],
   "action": {
-    "default_title": "Open argon (set Ctrl+T in chrome://extensions/shortcuts)",
+    "default_title": "Open argon (set a shortcut in chrome://extensions/shortcuts)",
     "default_icon": {
       "16": "icons/icon16.png",
       "32": "icons/icon32.png"
     }
   },
   "commands": {
-    "open-palette": {
+    "toggle-palette": {
       "suggested_key": {
-        "default": "Alt+T",
-        "mac": "Alt+T"
+        "default": "Alt+Space",
+        "mac": "Alt+Space"
       },
-      "description": "Open the palette (set this to Ctrl+T)"
+      "description": "Toggle the floating palette (Alt+Space)"
     },
     "close-tab": {
       "description": "Close tab, but never a pinned or last one (set this to Ctrl+W)"
     }
-  },
-  "chrome_url_overrides": {
-    "newtab": "src/newtab.html"
   },
   "web_accessible_resources": [
     {
