@@ -10,8 +10,12 @@
     "48": "icons/icon48.png",
     "128": "icons/icon128.png"
   },
-  "permissions": ["history", "bookmarks", "tabs", "scripting", "storage", "favicon", "sessions"],
+  "permissions": ["history", "bookmarks", "tabs", "scripting", "storage", "favicon", "sessions", "downloads", "management", "contextMenus"],
   "host_permissions": ["<all_urls>"],
+  "options_ui": {
+    "page": "src/manager.html#settings",
+    "open_in_tab": true
+  },
   "background": {
     "service_worker": "src/background.js"
   },

@@ -1,6 +1,8 @@
 // argon background worker: toggles the palette on the current tab, ranks open tabs, bookmarks and history, resolves !bangs, fetches
 // Google suggestions and opens whatever you pick.
 
+importScripts('registry.js');
+
 const PALETTE_FILE = 'src/palette.js';
 const BANGS_URL = 'https://services.helium.imput.net/bangs.json'; // the same list Helium's address bar uses
 const BANGS_MAX_AGE = 3 * 24 * 3600e3;
@@ -8,6 +10,84 @@ const DAY = 24 * 3600e3;
 
 const isBlank = (url = '') =>
   /^(chrome|edge|brave|helium):\/\/(newtab|new-tab-page)\b/.test(url) || url === 'about:blank' || url === '';
+const isInternalUrl = (url = '') => /^(about|chrome|edge|brave|helium):/i.test(url);
+
+// ---------- Argon Settings ----------
+
+const DEFAULT_SETTINGS = {
+  searchEngine: 'google',
+  maxRows: 7,
+  backdropBlur: true,
+  showTabs: true,
+  showBookmarks: true,
+  showHistory: true,
+  showSuggest: true,
+  showCalculator: true,
+  inlineAutofill: true,
+  contextMenus: true
+};
+
+const SEARCH_ENGINES = {
+  google: { name: 'Google', url: (q) => 'https://www.google.com/search?q=' + encodeURIComponent(q).replace(/%20/g, '+') },
+  duckduckgo: { name: 'DuckDuckGo', url: (q) => 'https://duckduckgo.com/?q=' + encodeURIComponent(q) },
+  bing: { name: 'Bing', url: (q) => 'https://www.bing.com/search?q=' + encodeURIComponent(q) },
+  brave: { name: 'Brave Search', url: (q) => 'https://search.brave.com/search?q=' + encodeURIComponent(q) },
+  kagi: { name: 'Kagi', url: (q) => 'https://kagi.com/search?q=' + encodeURIComponent(q) },
+  startpage: { name: 'Startpage', url: (q) => 'https://www.startpage.com/sp/search?query=' + encodeURIComponent(q) }
+};
+
+let settings = { ...DEFAULT_SETTINGS };
+let settingsLoaded = null;
+
+function sanitizeSettings(raw) {
+  const s = { ...DEFAULT_SETTINGS, ...(raw && typeof raw === 'object' ? raw : {}) };
+  if (!SEARCH_ENGINES[s.searchEngine]) s.searchEngine = DEFAULT_SETTINGS.searchEngine;
+  const max = Number(s.maxRows);
+  s.maxRows = Number.isFinite(max) ? Math.min(12, Math.max(5, Math.round(max))) : DEFAULT_SETTINGS.maxRows;
+  for (const k of ['backdropBlur', 'showTabs', 'showBookmarks', 'showHistory', 'showSuggest', 'showCalculator', 'inlineAutofill', 'contextMenus']) {
+    s[k] = Boolean(s[k]);
+  }
+  return s;
+}
+
+function loadSettings() {
+  return (settingsLoaded ??= chrome.storage.local.get('argonSettings')
+    .then(({ argonSettings }) => {
+      settings = sanitizeSettings(argonSettings);
+      return settings;
+    })
+    .catch(() => settings));
+}
+loadSettings();
+
+let registryEntries = [];
+let registryLoaded = null;
+
+function loadRegistry() {
+  return (registryLoaded ??= ArgonRegistry.ensureRegistry()
+    .then(({ registry }) => {
+      registryEntries = registry.entries || [];
+      return registryEntries;
+    })
+    .catch(() => registryEntries));
+}
+loadRegistry();
+
+chrome.storage.onChanged.addListener((changes, area) => {
+  if (area === 'local' && changes.argonSettings) {
+    const prevMenus = settings.contextMenus;
+    settings = sanitizeSettings(changes.argonSettings.newValue);
+    settingsLoaded = Promise.resolve(settings);
+    if (prevMenus !== settings.contextMenus) setupContextMenus();
+  }
+  if (area === 'local' && changes[ArgonRegistry.STORAGE_KEY]) {
+    const reg = changes[ArgonRegistry.STORAGE_KEY].newValue;
+    if (reg && Array.isArray(reg.entries)) {
+      registryEntries = reg.entries;
+      registryLoaded = Promise.resolve(registryEntries);
+    }
+  }
+});
 
 // ---------- Opening the palette ----------
 
@@ -34,6 +114,8 @@ async function closeTab(tab) {
 chrome.action.onClicked.addListener(toggle);
 
 chrome.runtime.onInstalled.addListener(({ reason }) => {
+  ArgonRegistry.ensureRegistry();
+  setupContextMenus();
   if (reason === 'install') chrome.tabs.create({ url: chrome.runtime.getURL('src/welcome.html') });
 });
 
@@ -75,6 +157,17 @@ chrome.runtime.onMessage.addListener((msg, sender, reply) => {
   else if (msg.type === 'remove') run = remove(msg.row);
   else if (msg.type === 'ping') run = Promise.resolve(warm()).then(() => true);
   else if (msg.type === 'shortcuts') run = chrome.tabs.create({ url: 'chrome://extensions/shortcuts' });
+  else if (msg.type === 'get-settings') run = loadSettings();
+  else if (msg.type === 'save-settings') {
+    const next = sanitizeSettings(msg.settings);
+    settings = next;
+    settingsLoaded = Promise.resolve(next);
+    run = chrome.storage.local.set({ argonSettings: next }).then(() => { setupContextMenus(); return next; });
+  } else if (msg.type === 'open-manager') run = openManager(msg.section);
+  else if (msg.type === 'open-internal') {
+    const check = ArgonRegistry.validateEntryUrl(msg.url, true);
+    run = check.ok ? open(check.url, msg.mode || 'new', tabId) : Promise.resolve({ error: check.error });
+  }
   if (!run) return;
   run.then((r) => reply(r ?? true), (e) => reply({ error: String(e) }));
   return true;
@@ -98,18 +191,36 @@ async function openRow(row, mode, tabId) {
 // 'background' (a new tab you don't switch to). A blank tab is always reused.
 async function open(url, mode = 'new', tabId) {
   if (!url) return;
-  const origin = tabId != null ? await chrome.tabs.get(tabId).catch(() => null) : null;
-  if (origin && (mode === 'here' || isBlank(origin.url))) {
-    await chrome.tabs.update(origin.id, { url, active: true });
+  try {
+    const origin = tabId != null ? await chrome.tabs.get(tabId).catch(() => null) : null;
+    if (origin && (mode === 'here' || isBlank(origin.url))) {
+      await chrome.tabs.update(origin.id, { url, active: true });
+      return;
+    }
+    await chrome.tabs.create({
+      url,
+      windowId: origin?.windowId,
+      index: origin ? origin.index + 1 : undefined,
+      openerTabId: mode === 'background' ? origin?.id : undefined,
+      active: mode !== 'background'
+    });
+  } catch (e) {
+    return { error: String(e?.message || e) };
+  }
+}
+
+async function openManager(section = 'settings') {
+  const allowed = new Set(['settings', 'extensions', 'downloads', 'history', 'internal']);
+  const hash = allowed.has(section) ? `#${section}` : '#settings';
+  const baseUrl = chrome.runtime.getURL('src/manager.html');
+  const existing = await chrome.tabs.query({ url: baseUrl + '*' });
+  if (existing.length) {
+    const t = existing[0];
+    await chrome.tabs.update(t.id, { url: baseUrl + hash, active: true });
+    await chrome.windows.update(t.windowId, { focused: true });
     return;
   }
-  await chrome.tabs.create({
-    url,
-    windowId: origin?.windowId,
-    index: origin ? origin.index + 1 : undefined,
-    openerTabId: mode === 'background' ? origin?.id : undefined,
-    active: mode !== 'background'
-  });
+  await chrome.tabs.create({ url: baseUrl + hash });
 }
 
 // ---------- Commands ----------
@@ -138,9 +249,20 @@ const COMMANDS = [
   { id: 'incognito', icon: 'incognito', title: 'New Incognito Window', words: 'new incognito private window' },
   { id: 'history', icon: 'history', title: 'Open History', words: 'history', url: 'chrome://history' },
   { id: 'downloads', icon: 'download', title: 'Open Downloads', words: 'downloads', url: 'chrome://downloads' },
+  { id: 'bookmarks', icon: 'bookmark', title: 'Open Bookmarks', words: 'bookmarks favorites', url: 'chrome://bookmarks' },
   { id: 'extensions', icon: 'puzzle', title: 'Open Extensions', words: 'extensions addons', url: 'chrome://extensions' },
   { id: 'shortcuts', icon: 'keyboard', title: 'Keyboard Shortcuts', words: 'keyboard shortcuts keys hotkeys', url: 'chrome://extensions/shortcuts' },
-  { id: 'settings', icon: 'gear', title: 'Browser Settings', words: 'settings preferences options', url: 'chrome://settings' }
+  { id: 'settings', icon: 'gear', title: 'Browser Settings', words: 'settings preferences options', url: 'chrome://settings' },
+  { id: 'settings-privacy', icon: 'gear', title: 'Privacy & Security Settings', words: 'privacy security settings chrome', url: 'chrome://settings/privacy' },
+  { id: 'settings-search', icon: 'search', title: 'Search Engine Settings', words: 'search engine settings chrome', url: 'chrome://settings/search' },
+  { id: 'settings-appearance', icon: 'gear', title: 'Appearance Settings', words: 'appearance theme font settings chrome', url: 'chrome://settings/appearance' },
+  { id: 'clear-data', icon: 'history', title: 'Clear Browsing Data', words: 'clear browsing data cache cookies history', url: 'chrome://settings/clearBrowserData' },
+  { id: 'passwords', icon: 'gear', title: 'Password Manager', words: 'passwords autofill credentials', url: 'chrome://password-manager/passwords' },
+  { id: 'flags', icon: 'command', title: 'Browser Experiments (Flags)', words: 'flags experiments chrome', url: 'chrome://flags' },
+  { id: 'argon-settings', icon: 'gear', title: 'Argon Settings', words: 'argon settings preferences options configure', manager: 'settings' },
+  { id: 'argon-extensions', icon: 'puzzle', title: 'Argon Extensions Manager', words: 'argon extensions addons manage permissions', manager: 'extensions' },
+  { id: 'argon-downloads', icon: 'download', title: 'Argon Downloads', words: 'argon downloads files', manager: 'downloads' },
+  { id: 'argon-history', icon: 'history', title: 'Argon History', words: 'argon history recent', manager: 'history' }
 ];
 
 function commandRows(text, origin) {
@@ -193,7 +315,10 @@ async function runCommand(id, tabId) {
     case 'zoom-reset': return chrome.tabs.setZoom(t.id, 0);
     case 'window': return chrome.windows.create({});
     case 'incognito': return chrome.windows.create({ incognito: true });
-    default: return cmd.url && chrome.tabs.create({ url: cmd.url, windowId: t?.windowId, index: t ? t.index + 1 : undefined });
+    default: {
+      if (cmd.manager) return openManager(cmd.manager);
+      return cmd.url && chrome.tabs.create({ url: cmd.url, windowId: t?.windowId, index: t ? t.index + 1 : undefined });
+    }
   }
 }
 
@@ -263,7 +388,11 @@ function looksLikeUrl(q) {
 }
 const toUrl = (q) => (/^[a-z][\w+.-]*:/i.test(q) && !/^localhost:/i.test(q) ? q : (/^(localhost|\d)/i.test(q) ? 'http://' : 'https://') + q);
 const cleanUrl = (u = '') => u.replace(/^[a-z]+:\/\//i, '').replace(/^www\./i, '').replace(/\/$/, '');
-const googleUrl = (q) => 'https://www.google.com/search?q=' + encodeURIComponent(q).replace(/%20/g, '+');
+const googleUrl = (q) => {
+  const eng = SEARCH_ENGINES[settings.searchEngine] || SEARCH_ENGINES.google;
+  return eng.url(q);
+};
+const searchEngineName = () => (SEARCH_ENGINES[settings.searchEngine] || SEARCH_ENGINES.google).name;
 
 // Past searches: the query behind a search results page, so it can be suggested as a search again.
 const ENGINES = [
@@ -412,7 +541,46 @@ const searchRow = (e) => ({
 const pageRow = (e) => ({ kind: 'page', title: e.title || cleanUrl(e.url), subtitle: e.title ? cleanUrl(e.url) : '', url: e.url, fill: e.url, removable: true });
 const tabRow = (t) => ({ kind: 'tab', title: t.title || cleanUrl(t.url), subtitle: cleanUrl(t.url), url: t.url, fill: t.url, tabId: t.tabId, windowId: t.windowId });
 const bookmarkRow = (e) => ({ kind: 'bookmark', title: e.title || cleanUrl(e.url), subtitle: cleanUrl(e.url), url: e.url, fill: e.url });
-const googleRow = (q) => ({ kind: 'google', title: q, subtitle: 'Google Search', url: googleUrl(q), fill: q });
+const googleRow = (q) => ({ kind: 'google', title: q, subtitle: `${searchEngineName()} Search`, action: `Search ${searchEngineName()}`, url: googleUrl(q), fill: q });
+const internalRow = (e, priority = false) => ({
+  kind: 'internal',
+  id: e.id,
+  icon: e.icon || 'compass',
+  title: e.name,
+  subtitle: e.description || e.url,
+  url: e.url,
+  fill: e.name,
+  badge: e.favorite ? `★ ${e.category}` : e.category,
+  priority
+});
+
+function matchInternalPages(terms, phrase, entries) {
+  const matches = [];
+  for (const e of entries) {
+    const nameL = (e.name || '').toLowerCase();
+    const descL = (e.description || '').toLowerCase();
+    const urlL = (e.url || '').toLowerCase();
+    const aliases = e.aliases || [];
+    const exactAlias = aliases.includes(phrase) || nameL === phrase;
+    let score = exactAlias ? 16 : 0;
+    if (!score) {
+      let ok = true;
+      for (const term of terms) {
+        const inName = wordStart(nameL, term, WORD) >= 0;
+        const inAlias = aliases.some((a) => a.startsWith(term));
+        const inDesc = wordStart(descL, term, WORD) >= 0;
+        const inUrl = urlL.includes(term);
+        if (!inName && !inAlias && !inDesc && !inUrl) { ok = false; break; }
+        score += inAlias ? 6 : inName ? 5 : inUrl ? 3 : 2;
+      }
+      if (!ok) continue;
+    }
+    if (e.favorite) score += 2;
+    matches.push({ e, score, exact: exactAlias });
+  }
+  matches.sort((a, b) => Number(b.exact) - Number(a.exact) || b.score - a.score || a.e.name.localeCompare(b.e.name));
+  return matches;
+}
 
 // ---------- Open tabs ----------
 
@@ -453,6 +621,7 @@ async function bookmarks() {
 // ---------- Building results ----------
 
 async function query(raw, tabId) {
+  await loadSettings();
   const q = raw.replace(/^\s+/, '').replace(/\s+/g, ' ');
   const trimmed = q.trim();
   if (!trimmed) return recent(tabId);
@@ -468,7 +637,13 @@ async function query(raw, tabId) {
   const phrase = trimmed.toLowerCase();
   const terms = phrase.split(' ');
   const now = Date.now();
-  const [items, tabs, saved, origin] = await Promise.all([historyItems(trimmed), openTabs(tabId), bookmarks(), here()]);
+  const [items, tabs, saved, regEntries, origin] = await Promise.all([
+    settings.showHistory ? historyItems(trimmed) : [],
+    settings.showTabs ? openTabs(tabId) : [],
+    settings.showBookmarks ? bookmarks() : [],
+    loadRegistry(),
+    here()
+  ]);
   const scored = [];
   for (const e of items) {
     const m = matchScore(terms, phrase, e);
@@ -477,6 +652,7 @@ async function query(raw, tabId) {
   scored.sort((a, b) => b.score - a.score);
   const matchedTabs = tabs.filter((t) => matchScore(terms, phrase, t));
   const matchedBookmarks = saved.filter((e) => matchScore(terms, phrase, e));
+  const matchedInternal = matchInternalPages(terms, phrase, regEntries);
 
   // A page that's already open is switched to instead of opened a second time.
   const openAt = new Map();
@@ -515,17 +691,18 @@ async function query(raw, tabId) {
   seen.add('s:' + phrase); // searching exactly what you typed is the Google row, below
 
   // Arithmetic is answered on the spot, first.
-  const answer = calculate(trimmed);
+  const answer = settings.showCalculator ? calculate(trimmed) : null;
   if (answer) rows.push({ kind: 'answer', title: '= ' + answer, subtitle: 'Calculator', copy: answer, action: 'Copy', url: googleUrl(trimmed), fill: trimmed });
 
   // A full address you typed that you've been to (or have open) goes first, exactly as typed: no autofill.
   const typedUrl = looksLikeUrl(trimmed) ? cleanUrl(toUrl(trimmed)).toLowerCase() : null;
+  const isInternal = isInternalUrl(trimmed);
   const exact = typedUrl && (openAt.get(typedUrl) || scored.find((s) => s.e.cl === typedUrl)?.e);
   if (exact) add(exact.tabId ? tabRow(exact) : { ...pageRow(exact), priority: true });
 
   // Otherwise, typing what you'd normally type in the address bar: autofill it from history. A site you
   // have open ("you" -> youtube.com) switches to that tab.
-  const fill = !exact && autofill(trimmed, phrase, scored.filter((s) => !s.e.tabId).map((s) => s.e), now);
+  const fill = !exact && settings.inlineAutofill && autofill(trimmed, phrase, scored.filter((s) => !s.e.tabId).map((s) => s.e), now);
   let autofillRow = null;
   if (fill) {
     const host = fill.kind === 'url' && fill.title;
@@ -536,26 +713,37 @@ async function query(raw, tabId) {
   }
 
   // Open tabs are always ahead of bookmarks and history, in most-recently-used order.
-  const max = 7;
+  // Never cap matching open tabs by maxRows so every matching open tab remains reachable.
+  const max = settings.maxRows;
   for (const t of matchedTabs) {
-    if (rows.length >= max) break;
     add(tabRow(t));
+  }
+  for (const m of matchedInternal) {
+    if (!m.exact || rows.length >= max) break;
+    add(internalRow(m.e, true));
   }
   for (const e of matchedBookmarks) {
     if (rows.length >= max) break;
     add(bookmarkRow(e));
   }
+  for (const m of matchedInternal) {
+    if (m.exact || rows.length >= max) continue;
+    add(internalRow(m.e, false));
+  }
   if (typedUrl) {
     const url = toUrl(trimmed);
-    const row = { kind: 'url', title: trimmed, subtitle: 'Open address', url, fill: trimmed };
-    if (add(row) && !fill && !exact) rows.unshift(rows.pop()); // a typed address with nothing to fill opens first
+    const check = ArgonRegistry.validateEntryUrl(url, true);
+    if (check.ok) {
+      const row = { kind: 'url', title: trimmed, subtitle: isInternal ? 'Internal browser page' : 'Open address', url: check.url, fill: trimmed };
+      if (add(row) && !fill && !exact) rows.unshift(rows.pop()); // a typed address with nothing to fill opens first
+    }
   }
 
-  // Search suggestions follow current tabs and bookmarks; browsing history is secondary.
-  rows.push(googleRow(trimmed));
-  if (autofillRow && rows.length < 7) add(autofillRow);
+  // Internal browser URLs (chrome://, helium://, about:) should not be sent to a search engine.
+  if (!isInternal) rows.push(googleRow(trimmed));
+  if (autofillRow && rows.length < max) add(autofillRow);
   for (const { e } of scored) {
-    if (rows.length >= 7) break;
+    if (rows.length >= max) break;
     add(e.search ? searchRow(e) : pageRow(e));
   }
 
@@ -567,9 +755,11 @@ async function query(raw, tabId) {
 
 // With nothing typed: a few tabs you were just on, then your most recent searches and pages.
 async function recent(tabId) {
+  await loadSettings();
+  const max = settings.maxRows;
   const [items, tabs, here] = await Promise.all([
-    chrome.history.search({ text: '', startTime: 0, maxResults: 80 }),
-    openTabs(tabId),
+    settings.showHistory ? chrome.history.search({ text: '', startTime: 0, maxResults: 80 }) : [],
+    settings.showTabs ? openTabs(tabId) : [],
     tabId != null ? chrome.tabs.get(tabId).catch(() => null) : null
   ]);
   const rows = [];
@@ -581,17 +771,16 @@ async function recent(tabId) {
     rows.push(row);
   };
   for (const t of tabs) {
-    if (rows.length >= 7) break;
     seen.add('u:' + t.cl);
     rows.push(tabRow(t));
   }
-  const saved = await bookmarks();
+  const saved = settings.showBookmarks ? await bookmarks() : [];
   for (const e of saved) {
-    if (rows.length >= 7) break;
+    if (rows.length >= max) break;
     add(bookmarkRow(e));
   }
   for (const h of items) {
-    if (rows.length >= 7) break;
+    if (rows.length >= max) break;
     const e = entry(h);
     if (!e) continue;
     const key = e.search ? 's:' + e.tl : 'u:' + e.cl;
@@ -622,6 +811,8 @@ const suggestCache = new Map();
 let suggestAbort = null;
 
 async function suggest(raw) {
+  await loadSettings();
+  if (!settings.showSuggest) return [];
   const q = raw.trim().replace(/\s+/g, ' ');
   if (!q || looksLikeUrl(q) || /(^|\s)!\S*$/.test(q)) return [];
   // With a bang, suggest searches for the words around it, on the bang's site.
@@ -785,4 +976,117 @@ async function bangRows(q) {
   if (!rows.length) return null;
   rows.push(googleRow(terms || q.trim()));
   return rows;
+}
+
+// ---------- Context Menus ----------
+
+async function setupContextMenus() {
+  if (!chrome.contextMenus) return;
+  await loadSettings();
+  chrome.contextMenus.removeAll(() => {
+    void chrome.runtime.lastError;
+    const create = (props) => chrome.contextMenus.create(props, () => void chrome.runtime.lastError);
+
+    // Always expose Argon Hub entries on the extension toolbar icon context menu.
+    create({ id: 'argon-action-settings', title: 'Argon Settings', contexts: ['action'] });
+    create({ id: 'argon-action-extensions', title: 'Extensions Manager', contexts: ['action'] });
+    create({ id: 'argon-action-downloads', title: 'Downloads', contexts: ['action'] });
+    create({ id: 'argon-action-history', title: 'History', contexts: ['action'] });
+    create({ id: 'argon-action-sep', type: 'separator', contexts: ['action'] });
+    create({ id: 'argon-action-chrome-settings', title: 'Browser Settings (chrome://settings)', contexts: ['action'] });
+    create({ id: 'argon-action-chrome-extensions', title: 'Browser Extensions (chrome://extensions)', contexts: ['action'] });
+
+    if (!settings.contextMenus) return;
+
+    create({ id: 'argon-open-palette', title: 'Open Argon Palette', contexts: ['page', 'editable'] });
+    create({ id: 'argon-search-argon', title: 'Search "%s" in Argon', contexts: ['selection'] });
+    create({ id: 'argon-search-web', title: 'Search Web for "%s"', contexts: ['selection'] });
+
+    create({ id: 'argon-link-new-tab', title: 'Open Link in New Tab', contexts: ['link'] });
+    create({ id: 'argon-link-bg-tab', title: 'Open Link in Background Tab', contexts: ['link'] });
+    create({ id: 'argon-link-copy', title: 'Copy Link Address', contexts: ['link'] });
+
+    create({ id: 'argon-image-new-tab', title: 'Open Image in New Tab', contexts: ['image'] });
+    create({ id: 'argon-image-save', title: 'Save Image As…', contexts: ['image'] });
+    create({ id: 'argon-image-copy', title: 'Copy Image URL', contexts: ['image'] });
+
+    create({ id: 'argon-page-sep', type: 'separator', contexts: ['page'] });
+    create({ id: 'argon-page-pin', title: 'Pin / Unpin Tab', contexts: ['page'] });
+    create({ id: 'argon-page-duplicate', title: 'Duplicate Tab', contexts: ['page'] });
+    create({ id: 'argon-page-copy', title: 'Copy Page Link', contexts: ['page'] });
+    create({ id: 'argon-page-copy-md', title: 'Copy as Markdown Link', contexts: ['page'] });
+
+    create({ id: 'argon-hub', title: 'Argon', contexts: ['page'] });
+    create({ id: 'argon-hub-settings', parentId: 'argon-hub', title: 'Argon Settings', contexts: ['page'] });
+    create({ id: 'argon-hub-extensions', parentId: 'argon-hub', title: 'Extensions Manager', contexts: ['page'] });
+    create({ id: 'argon-hub-downloads', parentId: 'argon-hub', title: 'Downloads', contexts: ['page'] });
+    create({ id: 'argon-hub-history', parentId: 'argon-hub', title: 'History', contexts: ['page'] });
+    create({ id: 'argon-hub-sep', parentId: 'argon-hub', type: 'separator', contexts: ['page'] });
+    create({ id: 'argon-hub-chrome-settings', parentId: 'argon-hub', title: 'Browser Settings', contexts: ['page'] });
+    create({ id: 'argon-hub-chrome-extensions', parentId: 'argon-hub', title: 'Browser Extensions', contexts: ['page'] });
+  });
+}
+
+async function copyInTab(tab, text) {
+  if (!tab?.id || !text || !/^(https?|file):/i.test(tab.url || '')) return;
+  try {
+    await chrome.scripting.executeScript({
+      target: { tabId: tab.id },
+      func: (value) => {
+        navigator.clipboard?.writeText(value).catch(() => {
+          const box = document.createElement('textarea');
+          box.value = value;
+          box.style.cssText = 'position:fixed;opacity:0;pointer-events:none';
+          (document.body || document.documentElement).append(box);
+          box.select();
+          try { document.execCommand('copy'); } catch {}
+          box.remove();
+        });
+      },
+      args: [text]
+    });
+  } catch { /* restricted tab */ }
+}
+
+async function openPaletteWith(tab, seed = '') {
+  if (!tab?.id) return;
+  const reply = await chrome.tabs.sendMessage(tab.id, { type: 'open-with', seed }, { frameId: 0 }).catch(() => null);
+  if (reply === 'ok') return;
+  try {
+    await chrome.scripting.executeScript({ target: { tabId: tab.id, frameIds: [0] }, files: [PALETTE_FILE] });
+    if (seed) await chrome.tabs.sendMessage(tab.id, { type: 'open-with', seed }, { frameId: 0 }).catch(() => null);
+  } catch { /* restricted page */ }
+}
+
+if (chrome.contextMenus) {
+  setupContextMenus();
+  chrome.contextMenus.onClicked.addListener(async (info, tab) => {
+    const id = info.menuItemId;
+    if (id === 'argon-open-palette') return openPaletteWith(tab);
+    if (id === 'argon-search-argon') return openPaletteWith(tab, (info.selectionText || '').trim());
+    if (id === 'argon-search-web' && info.selectionText?.trim()) {
+      await loadSettings();
+      return open(googleUrl(info.selectionText.trim()), 'new', tab?.id);
+    }
+    if (id === 'argon-link-new-tab' && info.linkUrl) return open(info.linkUrl, 'new', tab?.id);
+    if (id === 'argon-link-bg-tab' && info.linkUrl) return open(info.linkUrl, 'background', tab?.id);
+    if (id === 'argon-link-copy' && info.linkUrl) return copyInTab(tab, info.linkUrl);
+    if (id === 'argon-image-new-tab' && info.srcUrl) return open(info.srcUrl, 'new', tab?.id);
+    if (id === 'argon-image-save' && info.srcUrl && /^(https?|data|blob):/i.test(info.srcUrl)) {
+      return chrome.downloads.download({ url: info.srcUrl, saveAs: true }).catch(() => {});
+    }
+    if (id === 'argon-image-copy' && info.srcUrl) return copyInTab(tab, info.srcUrl);
+    if (id === 'argon-page-pin' && tab?.id) return chrome.tabs.update(tab.id, { pinned: !tab.pinned });
+    if (id === 'argon-page-duplicate' && tab?.id) return chrome.tabs.duplicate(tab.id);
+    if (id === 'argon-page-copy' && tab?.url) return copyInTab(tab, tab.url);
+    if (id === 'argon-page-copy-md' && tab?.url) {
+      return copyInTab(tab, `[${(tab.title || tab.url).replace(/([[\]])/g, '\\$1')}](${tab.url})`);
+    }
+    if (id === 'argon-action-settings' || id === 'argon-hub-settings') return openManager('settings');
+    if (id === 'argon-action-extensions' || id === 'argon-hub-extensions') return openManager('extensions');
+    if (id === 'argon-action-downloads' || id === 'argon-hub-downloads') return openManager('downloads');
+    if (id === 'argon-action-history' || id === 'argon-hub-history') return openManager('history');
+    if (id === 'argon-action-chrome-settings' || id === 'argon-hub-chrome-settings') return open('chrome://settings', 'new', tab?.id);
+    if (id === 'argon-action-chrome-extensions' || id === 'argon-hub-chrome-extensions') return open('chrome://extensions', 'new', tab?.id);
+  });
 }

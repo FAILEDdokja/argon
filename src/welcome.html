@@ -71,7 +71,10 @@
     <p class="note">On Linux, the desktop may reserve Alt+Space for the window menu or moving a window. If the shortcut is unavailable or intercepted, choose another free shortcut here (for example Ctrl+Shift+Space).</p>
     <div class="status" id="status"><span class="dot"></span><span id="status-text">Checking…</span></div>
     <div class="status" id="status-w"><span class="dot"></span><span id="status-w-text">Checking…</span></div>
-    <button id="shortcuts" type="button">Open shortcuts page</button>
+    <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:16px;">
+      <button id="shortcuts" type="button" style="margin-top:0;">Open shortcuts page</button>
+      <button id="hub" type="button" style="margin-top:0;background:var(--key);color:var(--text);">Open Argon Hub</button>
+    </div>
   </section>
 
   <section class="card">

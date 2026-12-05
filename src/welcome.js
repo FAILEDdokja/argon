@@ -24,6 +24,7 @@ async function check() {
 }
 
 document.getElementById('shortcuts').addEventListener('click', () => chrome.tabs.create({ url: 'chrome://extensions/shortcuts' }));
+document.getElementById('hub').addEventListener('click', () => chrome.tabs.create({ url: chrome.runtime.getURL('src/manager.html#settings') }));
 addEventListener('focus', check);
 document.addEventListener('visibilitychange', () => !document.hidden && check());
 check();

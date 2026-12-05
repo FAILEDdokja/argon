@@ -42,12 +42,19 @@
     zoom: svg('<circle cx="8.75" cy="8.75" r="5.25"/><path d="m12.75 12.75 3.75 3.75M6.75 8.75h4M8.75 6.75v4"/>'),
     incognito: svg('<path d="M3 10h14M5.5 10l1.5-5.5h6L14.5 10"/><circle cx="6.75" cy="13.5" r="2"/><circle cx="13.25" cy="13.5" r="2"/><path d="M8.75 13.5h2.5"/>'),
     download: svg('<path d="M10 3.5v9M6.25 8.75 10 12.5l3.75-3.75M4 16h12"/>'),
+    bookmark: svg('<path d="M5.5 3.75h9a1 1 0 0 1 1 1v11.5L10 13l-5.5 3.25V4.75a1 1 0 0 1 1-1z"/>'),
     puzzle: svg('<path d="M8 4.5a1.75 1.75 0 0 1 3.5 0V6H15v3.5h-1.5a1.75 1.75 0 0 0 0 3.5H15v3.5H4.5V13H6a1.75 1.75 0 0 0 0-3.5H4.5V6H8z"/>'),
     keyboard: svg('<rect x="2.75" y="5" width="14.5" height="10" rx="2"/><path d="M6 8.25h.01M9 8.25h.01M12 8.25h.01M14.25 8.25h.01M6.5 11.75h7"/>'),
-    gear: svg('<circle cx="10" cy="10" r="2.5"/><path d="M10 3v2M10 15v2M3 10h2M15 10h2M5.05 5.05l1.4 1.4M13.55 13.55l1.4 1.4M5.05 14.95l1.4-1.4M13.55 6.45l1.4-1.4"/>')
+    gear: svg('<circle cx="10" cy="10" r="2.5"/><path d="M10 3v2M10 15v2M3 10h2M15 10h2M5.05 5.05l1.4 1.4M13.55 13.55l1.4 1.4M5.05 14.95l1.4-1.4M13.55 6.45l1.4-1.4"/>'),
+    compass: svg('<circle cx="10" cy="10" r="6.75"/><path d="m12.75 7.25-1.5 4.25-4.25 1.5 1.5-4.25z"/>'),
+    shield: svg('<path d="M10 3.25 15.5 5.5v4.25c0 3.5-2.3 5.9-5.5 7-3.2-1.1-5.5-3.5-5.5-7V5.5L10 3.25z"/>'),
+    code: svg('<path d="m7.25 6.5-3.5 3.5 3.5 3.5M12.75 6.5l3.5 3.5-3.5 3.5M11 4.5 9 15.5"/>'),
+    terminal: svg('<rect x="3" y="4" width="14" height="12" rx="2"/><path d="m6.5 8 2.5 2-2.5 2M10.5 12h3"/>'),
+    'book-open': svg('<path d="M10 5.5c-1.8-1.2-4-1.5-6.25-1.25v10.5c2.25-.25 4.45.05 6.25 1.25 1.8-1.2 4-1.5 6.25-1.25V4.25C14 4 11.8 4.3 10 5.5z"/><path d="M10 5.5V16"/>'),
+    star: svg('<path d="m10 3.25 2.05 4.15 4.6.67-3.32 3.24.78 4.58L10 13.73l-4.11 2.16.78-4.58-3.32-3.24 4.6-.67L10 3.25z"/>')
   };
   const MAX_ROWS = 7; // the palette is exactly this many rows tall
-  const ACTION = { google: 'Search Google', suggest: 'Search', history: 'Search', page: 'Open', url: 'Open', answer: 'Search Google', tab: 'Switch to Tab', command: 'Run' };
+  const ACTION = { google: 'Search Google', suggest: 'Search', history: 'Search', page: 'Open', url: 'Open', internal: 'Open', answer: 'Search Google', tab: 'Switch to Tab', command: 'Run' };
 
   const CSS = `
 :host { all: initial; }
@@ -75,10 +82,11 @@
   }
 }
 .backdrop { position: fixed; inset: 0; background: var(--dim); backdrop-filter: blur(3px); -webkit-backdrop-filter: blur(3px); }
+.root.no-blur .backdrop { backdrop-filter: none; -webkit-backdrop-filter: none; }
 /* Dead center, at a fixed height, so the field never moves as results come and go. */
 .panel {
   position: fixed; left: 50%; top: 50%; transform: translate(-50%, -50%);
-  width: min(680px, calc(100vw - 32px)); height: min(367px, calc(100vh - 32px)); /* the field + exactly 7 rows */
+  width: min(680px, calc(100vw - 32px)); height: min(calc(73px + var(--rows, 7) * 42px), calc(100vh - 32px)); /* the field + configured rows */
   display: flex; flex-direction: column;
   background: var(--panel); border-radius: 16px; box-shadow: var(--shadow); overflow: hidden;
   backdrop-filter: blur(36px) saturate(1.8); -webkit-backdrop-filter: blur(36px) saturate(1.8);
@@ -171,6 +179,7 @@ input::selection { background: color-mix(in srgb, var(--accent) 38%, transparent
   let seq = 0;
   let allowFill = true;  // no autofill right after you delete
   let lastFocus = null;
+  let maxRows = MAX_ROWS;
 
   const faviconUrl = (url) => {
     try { return chrome.runtime.getURL(`/_favicon/?pageUrl=${encodeURIComponent(url)}&size=32`); } catch { return ''; }
@@ -214,7 +223,8 @@ input::selection { background: color-mix(in srgb, var(--accent) 38%, transparent
     box.className = 'icon';
     const glyph = r.kind === 'google' || r.kind === 'suggest' ? ICON.search
       : r.kind === 'history' ? ICON.history : r.kind === 'answer' ? ICON.answer
-      : r.kind === 'command' ? ICON[r.icon] || ICON.command : null;
+      : r.kind === 'command' ? ICON[r.icon] || ICON.command
+      : r.kind === 'internal' ? ICON[r.icon] || ICON.compass : null;
     if (glyph) box.innerHTML = glyph;
     else {
       const img = document.createElement('img');
@@ -246,8 +256,8 @@ input::selection { background: color-mix(in srgb, var(--accent) 38%, transparent
       action.innerHTML = ICON.enter;
       action.prepend(r.action || ACTION[r.kind] || 'Open');
       li.append(iconFor(r), text, action);
-      if (r.kind === 'tab' || r.kind === 'bookmark' || r.kind === 'history' || (r.kind === 'page' && r.removable)) li.append(Object.assign(document.createElement('span'), {
-        className: 'badge', textContent: r.kind === 'tab' ? 'Tab' : r.kind === 'bookmark' ? 'Bookmark' : 'History'
+      if (r.kind === 'tab' || r.kind === 'bookmark' || r.kind === 'internal' || r.kind === 'history' || (r.kind === 'page' && r.removable)) li.append(Object.assign(document.createElement('span'), {
+        className: 'badge', textContent: r.kind === 'tab' ? 'Tab' : r.kind === 'bookmark' ? 'Bookmark' : r.kind === 'internal' ? (r.badge || 'Internal') : 'History'
       }));
       frag.append(li);
     });
@@ -269,7 +279,7 @@ input::selection { background: color-mix(in srgb, var(--accent) 38%, transparent
     const usable = local.filter((r) => r.id !== 'pip' || document.querySelector('video'));
     // Command mode lists every command; the list scrolls.
     if (COMMAND_MODE.test(typed.trim())) return usable;
-    const seen = new Set(usable.map((r) => (['url', 'page', 'tab', 'bookmark'].includes(r.kind) ? 'u:' + r.url.replace(/\/$/, '')
+    const seen = new Set(usable.map((r) => (['url', 'page', 'tab', 'bookmark', 'internal'].includes(r.kind) ? 'u:' + r.url.replace(/\/$/, '')
       : r.kind === 'answer' ? 'a' : 's:' + r.title.toLowerCase())));
     const extra = remote.filter((r) => {
       const key = r.kind === 'url' ? 'u:' + r.url.replace(/\/$/, '') : r.kind === 'answer' ? 'a' : 's:' + r.title.toLowerCase();
@@ -282,7 +292,9 @@ input::selection { background: color-mix(in srgb, var(--accent) 38%, transparent
     const rest = extra.filter((r) => r.kind !== 'answer');
     const history = usable.filter((r) => !r.priority && (r.kind === 'history' || (r.kind === 'page' && r.removable)));
     const primary = usable.filter((r) => !history.includes(r));
-    return [...primary, ...answer, ...rest, ...history].slice(0, MAX_ROWS);
+    // Preserve all primary rows (including all matching open tabs) even when they exceed maxRows;
+    // the list container scrolls within its fixed panel height.
+    return [...primary, ...answer, ...rest, ...history].slice(0, Math.max(maxRows, primary.length));
   }
 
   function show(keepSel) {
@@ -303,8 +315,15 @@ input::selection { background: color-mix(in srgb, var(--accent) 38%, transparent
     const q = typed;
     remote = [];
     const suggestions = q.trim() ? send({ type: 'suggest', q }) : null;
-    const result = await send({ type: 'query', q });
-    if (id !== seq || !Array.isArray(result)) return;
+    let result = await send({ type: 'query', q });
+    if (id !== seq || !isOpen) return;
+    if (!Array.isArray(result)) {
+      // Retry once if the background service worker was still waking up.
+      await new Promise((r) => requestAnimationFrame(r));
+      if (id !== seq || !isOpen) return;
+      result = await send({ type: 'query', q });
+      if (id !== seq || !Array.isArray(result)) return;
+    }
     local = result;
     show(false);
     autofill();
@@ -492,7 +511,14 @@ input::selection { background: color-mix(in srgb, var(--accent) 38%, transparent
       e.stopImmediatePropagation();
       return close(false);
     }
-    if (!e.composedPath().includes(host)) return;
+    if (!e.composedPath().includes(host)) {
+      if (e.type === 'keydown' && document.hasFocus() && !['Alt', 'Control', 'Shift', 'Meta'].includes(e.key)) {
+        input.focus({ preventScroll: true });
+        handleKey(e);
+        e.stopImmediatePropagation();
+      }
+      return;
+    }
     if (e.type === 'keydown') handleKey(e);
     e.stopImmediatePropagation();
   }
@@ -550,6 +576,15 @@ input::selection { background: color-mix(in srgb, var(--accent) 38%, transparent
     if (!host.isConnected) (document.documentElement || document).appendChild(host);
   }
 
+  function focusInput() {
+    input.focus({ preventScroll: true });
+    requestAnimationFrame(() => {
+      if (isOpen && document.hasFocus() && shadow.activeElement !== input) {
+        input.focus({ preventScroll: true });
+      }
+    });
+  }
+
   function open() {
     if (isOpen) return;
     isOpen = true;
@@ -562,14 +597,19 @@ input::selection { background: color-mix(in srgb, var(--accent) 38%, transparent
     // Anything you already typed after the shortcut carries over into the field.
     const seed = performance.now() - modDownAt < 1500 ? early.join('') : '';
     early = [];
+    armed = false;
+    pressed.clear();
     typed = seed;
     input.value = seed;
     allowFill = true;
     local = [];
     remote = [];
     rows = [];
+    rowsFor = null;
+    sel = 0;
+    hoverIdx = -1;
     list.replaceChildren();
-    input.focus({ preventScroll: true });
+    focusInput();
     update();
   }
 
@@ -578,6 +618,9 @@ input::selection { background: color-mix(in srgb, var(--accent) 38%, transparent
     if (!isOpen) return;
     isOpen = false;
     seq++;
+    armed = false;
+    pressed.clear();
+    early = [];
     if (note) {
       root.classList.add('toasting');
       toastEl.textContent = note;
@@ -616,6 +659,14 @@ input::selection { background: color-mix(in srgb, var(--accent) 38%, transparent
   for (const type of ['keydown', 'keyup', 'keypress']) addEventListener(type, onKey, true);
 
   function onMessage(msg, _sender, reply) {
+    if (msg?.type === 'open-with') {
+      if (!isOpen) open();
+      typed = (msg.seed || '').trim();
+      input.value = typed;
+      allowFill = false;
+      update();
+      return void reply('ok');
+    }
     if (msg?.type !== 'toggle') return;
     // Already opened when the shortcut's key was let go: this is the same shortcut arriving late.
     if (performance.now() - selfOpened < 1000) {
@@ -626,12 +677,25 @@ input::selection { background: color-mix(in srgb, var(--accent) 38%, transparent
   }
   chrome.runtime.onMessage.addListener(onMessage);
 
+  function applyArgonSettings(s) {
+    if (!s || typeof s !== 'object') return;
+    root.classList.toggle('no-blur', s.backdropBlur === false);
+    const n = Number(s.maxRows);
+    maxRows = Number.isFinite(n) ? Math.min(12, Math.max(5, Math.round(n))) : MAX_ROWS;
+    root.style.setProperty('--rows', String(maxRows));
+  }
+
   // Which shortcut to watch for (argon's background keeps it in storage).
   function onStorage(changes, area) {
     if (area === 'local' && changes.shortcut) shortcut = parseShortcut(changes.shortcut.newValue);
+    if (area === 'local' && changes.argonSettings) applyArgonSettings(changes.argonSettings.newValue);
   }
   try {
-    chrome.storage.local.get('shortcut', (r) => { void chrome.runtime.lastError; shortcut = parseShortcut(r?.shortcut); });
+    chrome.storage.local.get(['shortcut', 'argonSettings'], (r) => {
+      void chrome.runtime.lastError;
+      shortcut = parseShortcut(r?.shortcut);
+      applyArgonSettings(r?.argonSettings);
+    });
     chrome.storage.onChanged.addListener(onStorage);
   } catch { /* disconnected */ }
 
@@ -640,8 +704,12 @@ input::selection { background: color-mix(in srgb, var(--accent) 38%, transparent
   function ping() {
     if (document.visibilityState === 'visible' && document.hasFocus()) send({ type: 'ping' });
   }
+  function onWindowFocus() {
+    ping();
+    if (isOpen) focusInput();
+  }
   const pinger = setInterval(ping, 20e3);
-  addEventListener('focus', ping);
+  addEventListener('focus', onWindowFocus);
   ping();
 
   // Going back to a page from the back/forward cache shouldn't bring the palette back with it.
@@ -651,7 +719,7 @@ input::selection { background: color-mix(in srgb, var(--accent) 38%, transparent
     close(true);
     for (const type of ['keydown', 'keyup', 'keypress']) removeEventListener(type, onKey, true);
     clearInterval(pinger);
-    removeEventListener('focus', ping);
+    removeEventListener('focus', onWindowFocus);
     try {
       chrome.runtime.onMessage.removeListener(onMessage);
       chrome.storage.onChanged.removeListener(onStorage);

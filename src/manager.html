@@ -1,0 +1,101 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Argon — Browser Hub</title>
+  <link rel="icon" href="../icons/icon32.png">
+  <link rel="stylesheet" href="manager.css">
+</head>
+<body>
+  <div class="shell">
+    <aside class="sidebar" aria-label="Navigation">
+      <div class="brand">
+        <img src="../icons/icon48.png" alt="">
+        <div>
+          <h1>argon</h1>
+          <span>Browser Hub</span>
+        </div>
+      </div>
+
+      <nav class="nav" role="tablist" aria-orientation="vertical">
+        <button class="nav-item" data-tab="settings" role="tab" aria-selected="true">
+          <span class="nav-icon" data-icon="gear"></span>
+          <span>Settings</span>
+          <kbd>1</kbd>
+        </button>
+        <button class="nav-item" data-tab="extensions" role="tab" aria-selected="false">
+          <span class="nav-icon" data-icon="puzzle"></span>
+          <span>Extensions</span>
+          <kbd>2</kbd>
+        </button>
+        <button class="nav-item" data-tab="downloads" role="tab" aria-selected="false">
+          <span class="nav-icon" data-icon="download"></span>
+          <span>Downloads</span>
+          <kbd>3</kbd>
+        </button>
+        <button class="nav-item" data-tab="history" role="tab" aria-selected="false">
+          <span class="nav-icon" data-icon="history"></span>
+          <span>History</span>
+          <kbd>4</kbd>
+        </button>
+        <button class="nav-item" data-tab="internal" role="tab" aria-selected="false">
+          <span class="nav-icon" data-icon="compass"></span>
+          <span>Internal Pages</span>
+          <kbd>5</kbd>
+        </button>
+      </nav>
+
+      <div class="sidebar-foot">
+        <div class="shortcut-pill" id="shortcut-pill">Checking shortcuts…</div>
+        <button class="btn-ghost btn-sm" id="btn-welcome" type="button">Welcome Guide</button>
+      </div>
+    </aside>
+
+    <main class="main">
+      <header class="topbar">
+        <div class="topbar-title">
+          <h2 id="page-title">Settings</h2>
+          <p id="page-subtitle">Configure Argon and jump to native Helium/Chromium settings.</p>
+        </div>
+        <div class="topbar-actions">
+          <label class="search-box">
+            <span class="search-icon" data-icon="search"></span>
+            <input type="search" id="search-input" placeholder="Search… (/)" autocomplete="off" spellcheck="false">
+          </label>
+          <div id="header-actions" class="header-actions"></div>
+        </div>
+      </header>
+
+      <div id="status-banner" class="banner" hidden></div>
+
+      <section id="view-settings" class="view" role="tabpanel"></section>
+      <section id="view-extensions" class="view" role="tabpanel" hidden></section>
+      <section id="view-downloads" class="view" role="tabpanel" hidden></section>
+      <section id="view-history" class="view" role="tabpanel" hidden></section>
+      <section id="view-internal" class="view" role="tabpanel" hidden></section>
+    </main>
+  </div>
+
+  <div class="modal-backdrop" id="modal-backdrop" hidden>
+    <div class="modal" role="dialog" aria-modal="true" aria-labelledby="modal-title">
+      <div class="modal-head">
+        <div class="modal-title-wrap">
+          <img id="modal-icon" alt="" hidden>
+          <div>
+            <h3 id="modal-title">Details</h3>
+            <p id="modal-sub" class="muted"></p>
+          </div>
+        </div>
+        <button class="btn-icon" id="modal-close" type="button" aria-label="Close">✕</button>
+      </div>
+      <div class="modal-body" id="modal-body"></div>
+      <div class="modal-foot" id="modal-foot"></div>
+    </div>
+  </div>
+
+  <input type="file" id="import-file" accept=".json,application/json" hidden>
+  <script src="registry.js"></script>
+  <script src="manager.js"></script>
+</body>
+</html>
