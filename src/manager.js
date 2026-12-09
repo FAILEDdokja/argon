@@ -55,7 +55,8 @@
     showSuggest: true,
     showCalculator: true,
     inlineAutofill: true,
-    contextMenus: true
+    contextMenus: true,
+    closeTabShortcut: ''
   };
 
   let activeTab = 'settings';
@@ -301,6 +302,128 @@
     ];
     for (const [title, desc, key] of toggles) {
       if (matches(`${title} ${desc}`)) argonRows.push(toggleRow(title, desc, key));
+    }
+
+    if (matches('Close Selected Tab Shortcut keyboard keybind disable reset')) {
+      const errorEl = el('p', { class: 'setting-error', hidden: true });
+      const captureBtn = el('button', {
+        class: 'btn shortcut-capture',
+        type: 'button',
+        'aria-label': 'Configure close selected tab shortcut',
+        text: currentSettings.closeTabShortcut || 'Disabled'
+      });
+      const disableBtn = el('button', {
+        class: 'btn-ghost btn-sm',
+        type: 'button',
+        text: 'Disable',
+        disabled: !currentSettings.closeTabShortcut
+      });
+      const resetBtn = el('button', {
+        class: 'btn-ghost btn-sm',
+        type: 'button',
+        text: 'Reset',
+        disabled: currentSettings.closeTabShortcut === DEFAULT_SETTINGS.closeTabShortcut
+      });
+
+      const refreshShortcutUi = () => {
+        captureBtn.classList.remove('recording');
+        captureBtn.textContent = currentSettings.closeTabShortcut || 'Disabled';
+        disableBtn.disabled = !currentSettings.closeTabShortcut;
+        resetBtn.disabled = currentSettings.closeTabShortcut === DEFAULT_SETTINGS.closeTabShortcut;
+      };
+
+      const validateShortcutEvent = async (e) => {
+        if (['Control', 'Alt', 'Shift', 'Meta'].includes(e.key)) return { pending: true };
+        const mods = [];
+        if (e.ctrlKey) mods.push('Ctrl');
+        if (e.altKey) mods.push('Alt');
+        if (e.shiftKey) mods.push('Shift');
+        if (e.metaKey) mods.push('Meta');
+        if (!mods.some((m) => m === 'Ctrl' || m === 'Alt' || m === 'Meta')) {
+          return { error: 'Include Ctrl, Alt, or Meta so typing in the palette is not blocked.' };
+        }
+        const code = e.code || '';
+        const key = code.startsWith('Key') ? code.slice(3)
+          : code.startsWith('Digit') ? code.slice(5)
+          : e.key.length === 1 ? e.key.toUpperCase()
+          : e.key === ' ' ? 'Space'
+          : e.key;
+        if (['Enter', 'Tab', 'Escape', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(key)) {
+          return { error: `${key} is reserved for palette navigation.` };
+        }
+        const combo = [...mods, key].join('+');
+        if (['Alt+Space', 'Ctrl+W', 'Meta+W', 'Shift+Delete'].includes(combo)) {
+          return { error: `${combo} conflicts with a reserved browser or Argon shortcut.` };
+        }
+        try {
+          const cmds = await chrome.commands.getAll();
+          const conflict = cmds.find((c) => c.shortcut && c.shortcut.toLowerCase() === combo.toLowerCase());
+          if (conflict) {
+            return { error: `${combo} conflicts with browser command "${conflict.name}".` };
+          }
+        } catch { /* commands API unavailable */ }
+        return { combo };
+      };
+
+      let recording = false;
+      const stopRecording = () => {
+        if (!recording) return;
+        recording = false;
+        removeEventListener('keydown', onCapture, true);
+        refreshShortcutUi();
+      };
+      const onCapture = async (e) => {
+        if (!recording) return;
+        e.preventDefault();
+        e.stopPropagation();
+        if (e.key === 'Escape' && !e.ctrlKey && !e.altKey && !e.metaKey) {
+          errorEl.hidden = true;
+          stopRecording();
+          return;
+        }
+        const check = await validateShortcutEvent(e);
+        if (check.pending) return;
+        if (check.error) {
+          errorEl.textContent = check.error;
+          errorEl.hidden = false;
+          stopRecording();
+          return;
+        }
+        errorEl.hidden = true;
+        stopRecording();
+        await saveSettings({ closeTabShortcut: check.combo });
+        refreshShortcutUi();
+      };
+
+      captureBtn.addEventListener('click', () => {
+        if (recording) return stopRecording();
+        recording = true;
+        errorEl.hidden = true;
+        captureBtn.classList.add('recording');
+        captureBtn.textContent = 'Press shortcut…';
+        addEventListener('keydown', onCapture, true);
+      });
+      disableBtn.addEventListener('click', async () => {
+        stopRecording();
+        errorEl.hidden = true;
+        await saveSettings({ closeTabShortcut: '' });
+        refreshShortcutUi();
+      });
+      resetBtn.addEventListener('click', async () => {
+        stopRecording();
+        errorEl.hidden = true;
+        await saveSettings({ closeTabShortcut: DEFAULT_SETTINGS.closeTabShortcut });
+        refreshShortcutUi();
+      });
+
+      argonRows.push(el('div', { class: 'setting-row' },
+        el('div', { class: 'setting-info' },
+          el('h3', { text: 'Close Selected Tab Shortcut' }),
+          el('p', { text: 'Closes the highlighted open-tab result in the palette without leaving Argon. Click to record a combination, or disable it.' }),
+          errorEl
+        ),
+        el('div', { class: 'shortcut-control' }, captureBtn, disableBtn, resetBtn)
+      ));
     }
 
     if (argonRows.length) {

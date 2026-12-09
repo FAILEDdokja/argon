@@ -41,9 +41,6 @@
         "mac": "Alt+Space"
       },
       "description": "Toggle the floating palette (Alt+Space)"
-    },
-    "close-tab": {
-      "description": "Close tab, but never a pinned or last one (set this to Ctrl+W)"
     }
   },
   "web_accessible_resources": [

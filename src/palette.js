@@ -3,17 +3,39 @@
 (() => {
   const old = window.__argon;
   if (old) {
-    if (old.alive()) return old.toggle();
+    const wasAlive = old.alive();
+    console.debug('[argon:diag] palette.init.existing_instance', { url: location.href, wasAlive });
+    if (wasAlive) return old.toggle();
     old.destroy(); // a copy left over from before argon was reloaded can't reach argon anymore
   }
+  const SURFACE = document.documentElement?.dataset?.argonSurface || 'overlay';
+  console.debug('[argon:diag] palette.init.create', { surface: SURFACE, url: location.href, readyState: document.readyState });
+  const isPopup = SURFACE === 'popup';
+  const isPage = SURFACE === 'page';
+
   // ">" or "-" starts command mode (but "-5*2" is still math).
   const COMMAND_MODE = /^(>|-(?![\d.(]))/;
   const alive = () => { try { return !!chrome.runtime?.id; } catch { return false; } };
 
+  let targetTabId = null;
+  let targetTabReady = Promise.resolve();
+  if (isPopup && chrome.tabs?.query) {
+    targetTabReady = chrome.tabs.query({ active: true, currentWindow: true })
+      .then((tabs) => { targetTabId = tabs?.[0]?.id ?? null; })
+      .catch(() => {});
+  } else if (isPage && location.hash.startsWith('#tab=')) {
+    const parsed = Number(location.hash.slice(5));
+    if (Number.isInteger(parsed) && parsed >= 0) targetTabId = parsed;
+    history.replaceState(null, '', location.pathname);
+  }
+
   const send = (msg) => new Promise((resolve) => {
     if (!alive()) return resolve(null);
+    const useTargetTab = targetTabId != null && msg && msg.tabId == null
+      && (isPopup || (isPage && (msg.type === 'query' || (msg.type === 'open' && msg.row?.kind === 'command'))));
+    const payload = useTargetTab ? { ...msg, tabId: targetTabId } : msg;
     try {
-      chrome.runtime.sendMessage(msg, (r) => {
+      chrome.runtime.sendMessage(payload, (r) => {
         void chrome.runtime.lastError;
         resolve(r ?? null);
       });
@@ -54,7 +76,7 @@
     star: svg('<path d="m10 3.25 2.05 4.15 4.6.67-3.32 3.24.78 4.58L10 13.73l-4.11 2.16.78-4.58-3.32-3.24 4.6-.67L10 3.25z"/>')
   };
   const MAX_ROWS = 7; // the palette is exactly this many rows tall
-  const ACTION = { google: 'Search Google', suggest: 'Search', history: 'Search', page: 'Open', url: 'Open', internal: 'Open', answer: 'Search Google', tab: 'Switch to Tab', command: 'Run' };
+  const ACTION = { google: 'Search Google', suggest: 'Search', history: 'Search', page: 'Open', url: 'Open', internal: 'Open', answer: 'Search Google', tab: 'Switch to Tab', command: 'Run', scope: 'Select', closed: 'Restore' };
 
   const CSS = `
 :host { all: initial; }
@@ -127,6 +149,24 @@ input::selection { background: color-mix(in srgb, var(--accent) 38%, transparent
 /* Open tabs say so, until selected (then the action says "Switch to Tab"). */
 .badge { flex: none; font-size: 11px; font-weight: 500; color: var(--muted); padding: 2px 7px; border-radius: 6px; background: var(--tile); }
 .row.sel .badge { display: none; }
+.scope-pill {
+  flex: none; font-size: 11px; font-weight: 600; color: var(--accent);
+  padding: 3px 8px; border-radius: 6px; background: color-mix(in srgb, var(--accent) 12%, transparent);
+}
+.scope-pill[hidden] { display: none; }
+.tab-close {
+  all: unset; flex: none; width: 22px; height: 22px; display: none; place-items: center;
+  border-radius: 6px; color: var(--muted); cursor: pointer; opacity: 0.78;
+}
+.row.kind-tab.hover .tab-close, .row.kind-tab.sel .tab-close { display: grid; }
+.tab-close svg { width: 13px; height: 13px; }
+.row.sel .tab-close { color: rgba(255, 255, 255, 0.9); }
+.tab-close:hover { opacity: 1; background: rgba(128, 128, 128, 0.2); }
+.notice {
+  flex: none; padding: 6px 14px; border-top: 1px solid var(--line);
+  font-size: 12px; color: var(--muted); background: var(--tile);
+}
+.notice[hidden] { display: none; }
 
 /* After a copy: a small note at the bottom of the page, gone by itself. */
 .toast { display: none; position: fixed; left: 50%; bottom: 40px; transform: translateX(-50%);
@@ -135,14 +175,26 @@ input::selection { background: color-mix(in srgb, var(--accent) 38%, transparent
   font-size: 13px; font-weight: 500; white-space: nowrap; }
 .root.toasting .backdrop, .root.toasting .panel { display: none; }
 .root.toasting .toast { display: block; }
+:host([data-surface="popup"]) .root { width: 100%; height: 100%; }
+:host([data-surface="popup"]) .backdrop { display: none; }
+:host([data-surface="popup"]) .panel {
+  position: static; transform: none; width: 100%; height: 100%;
+  border-radius: 0; box-shadow: none; background: var(--panel);
+  backdrop-filter: blur(36px) saturate(1.8); -webkit-backdrop-filter: blur(36px) saturate(1.8);
+}
+:host([data-surface="popup"]) .toast { bottom: 20px; }
 `;
 
   // ---------- DOM ----------
 
   const host = document.createElement('argon-palette');
+  host.dataset.surface = SURFACE;
   // Pages can't restyle the host: inline !important wins over anything a page's stylesheet says.
   host.setAttribute('style', [
-    'all: initial', 'position: fixed', 'inset: 0', 'width: 100vw', 'height: 100vh', 'max-width: none', 'max-height: none',
+    'all: initial', 'position: fixed', 'inset: 0',
+    isPopup ? 'width: 100%' : 'width: 100vw',
+    isPopup ? 'height: 100%' : 'height: 100vh',
+    'max-width: none', 'max-height: none',
     'margin: 0', 'padding: 0', 'border: 0', 'background: transparent', 'overflow: visible', 'z-index: 2147483647',
     'display: none', 'opacity: 1', 'visibility: visible', 'transform: none', 'filter: none', 'pointer-events: auto',
     'color-scheme: normal', 'contain: none'
@@ -156,8 +208,9 @@ input::selection { background: color-mix(in srgb, var(--accent) 38%, transparent
     <div class="backdrop"></div>
     <div class="panel" role="dialog" aria-label="Search">
       <label class="field">${ICON.search}<input type="text" spellcheck="false" autocomplete="off" autocapitalize="off"
-        placeholder="Search, or type > for commands" aria-autocomplete="both" aria-controls="argon-list" role="combobox" aria-expanded="true"></label>
+        placeholder="Search, @ for scopes, > for commands" aria-autocomplete="both" aria-controls="argon-list" role="combobox" aria-expanded="true"><span class="scope-pill" hidden></span></label>
       <ul class="list" id="argon-list" role="listbox"></ul>
+      <div class="notice" role="status" aria-live="polite" hidden></div>
     </div>
     <div class="toast" role="status"></div>`;
   shadow.append(sheet, root);
@@ -165,7 +218,10 @@ input::selection { background: color-mix(in srgb, var(--accent) 38%, transparent
   const list = root.querySelector('.list');
   const backdrop = root.querySelector('.backdrop');
   const toastEl = root.querySelector('.toast');
+  const scopePill = root.querySelector('.scope-pill');
+  const noticeEl = root.querySelector('.notice');
   let toastTimer = 0;
+  let noticeTimer = 0;
 
   // ---------- State ----------
 
@@ -180,6 +236,32 @@ input::selection { background: color-mix(in srgb, var(--accent) 38%, transparent
   let allowFill = true;  // no autofill right after you delete
   let lastFocus = null;
   let maxRows = MAX_ROWS;
+  let closeTabShortcut = '';
+
+  const SCOPE_LABELS = { tabs: 'Tabs', bookmarks: 'Bookmarks', history: 'History', closed: 'Closed', actions: 'Actions' };
+  function parseScope(raw) {
+    const m = (raw || '').match(/^\s*@(tabs|bookmarks|history|closed|actions)(?:\s+(.*))?$/i);
+    if (!m) return null;
+    const id = m[1].toLowerCase();
+    const hasSpace = /\s/.test((raw || '').replace(/^\s+/, '').slice(1));
+    if (!hasSpace && (raw || '').trim().length < id.length + 1) return null;
+    return { id, label: SCOPE_LABELS[id], query: (m[2] || '').trim() };
+  }
+  function syncScopePill() {
+    const sc = parseScope(typed);
+    if (sc) {
+      scopePill.textContent = sc.label;
+      scopePill.hidden = false;
+    } else {
+      scopePill.hidden = true;
+    }
+  }
+  function showNotice(msg) {
+    clearTimeout(noticeTimer);
+    noticeEl.textContent = msg;
+    noticeEl.hidden = false;
+    noticeTimer = setTimeout(() => { noticeEl.hidden = true; }, 1800);
+  }
 
   const faviconUrl = (url) => {
     try { return chrome.runtime.getURL(`/_favicon/?pageUrl=${encodeURIComponent(url)}&size=32`); } catch { return ''; }
@@ -189,12 +271,14 @@ input::selection { background: color-mix(in srgb, var(--accent) 38%, transparent
 
   // Bold the parts of the title that match what you typed.
   function highlight(el, text, kind) {
-    const terms = typed.toLowerCase().trim().split(/\s+/).filter(Boolean);
+    const sc = parseScope(typed);
+    const queryText = sc ? sc.query : typed;
+    const terms = queryText.toLowerCase().trim().split(/\s+/).filter(Boolean);
     if (!terms.length || kind === 'answer') return void (el.textContent = text);
     const lower = text.toLowerCase();
     // Search suggestions read like Google's: what you typed stays plain, the rest is bold.
     if (kind === 'suggest' || kind === 'history') {
-      const t = typed.trim().toLowerCase();
+      const t = queryText.trim().toLowerCase();
       if (lower.startsWith(t) && text.length > t.length) {
         el.append(text.slice(0, t.length), Object.assign(document.createElement('b'), { textContent: text.slice(t.length) }));
         return;
@@ -223,8 +307,11 @@ input::selection { background: color-mix(in srgb, var(--accent) 38%, transparent
     box.className = 'icon';
     const glyph = r.kind === 'google' || r.kind === 'suggest' ? ICON.search
       : r.kind === 'history' ? ICON.history : r.kind === 'answer' ? ICON.answer
-      : r.kind === 'command' ? ICON[r.icon] || ICON.command
-      : r.kind === 'internal' ? ICON[r.icon] || ICON.compass : null;
+      : r.kind === 'command' || r.kind === 'scope' ? ICON[r.icon] || ICON.command
+      : r.kind === 'internal' ? ICON[r.icon] || ICON.compass
+      : r.kind === 'closed' && (r.internal || !r.url) ? ICON.restore
+      : r.kind === 'tab' && (r.internal || !r.url) ? (r.url?.includes('settings') ? ICON.gear : r.url?.includes('extensions') ? ICON.puzzle : ICON.compass)
+      : null;
     if (glyph) box.innerHTML = glyph;
     else {
       const img = document.createElement('img');
@@ -256,9 +343,18 @@ input::selection { background: color-mix(in srgb, var(--accent) 38%, transparent
       action.innerHTML = ICON.enter;
       action.prepend(r.action || ACTION[r.kind] || 'Open');
       li.append(iconFor(r), text, action);
-      if (r.kind === 'tab' || r.kind === 'bookmark' || r.kind === 'internal' || r.kind === 'history' || (r.kind === 'page' && r.removable)) li.append(Object.assign(document.createElement('span'), {
-        className: 'badge', textContent: r.kind === 'tab' ? 'Tab' : r.kind === 'bookmark' ? 'Bookmark' : r.kind === 'internal' ? (r.badge || 'Internal') : 'History'
+      if (r.kind === 'tab' || r.kind === 'bookmark' || r.kind === 'internal' || r.kind === 'history' || r.kind === 'scope' || r.kind === 'closed' || (r.kind === 'page' && r.removable)) li.append(Object.assign(document.createElement('span'), {
+        className: 'badge', textContent: r.kind === 'tab' ? 'Tab' : r.kind === 'bookmark' ? 'Bookmark' : r.kind === 'internal' ? (r.badge || 'Internal') : r.kind === 'scope' ? (r.badge || 'Scope') : r.kind === 'closed' ? 'Closed' : 'History'
       }));
+      if (r.kind === 'tab') {
+        const closeBtn = document.createElement('button');
+        closeBtn.type = 'button';
+        closeBtn.className = 'tab-close';
+        closeBtn.setAttribute('aria-label', 'Close tab');
+        closeBtn.title = closeTabShortcut ? `Close tab (${closeTabShortcut})` : 'Close tab';
+        closeBtn.innerHTML = ICON.close;
+        li.append(closeBtn);
+      }
       frag.append(li);
     });
     list.replaceChildren(frag);
@@ -277,8 +373,8 @@ input::selection { background: color-mix(in srgb, var(--accent) 38%, transparent
   function merge() {
     // Picture-in-picture only where there's a video to float.
     const usable = local.filter((r) => r.id !== 'pip' || document.querySelector('video'));
-    // Command mode lists every command; the list scrolls.
-    if (COMMAND_MODE.test(typed.trim())) return usable;
+    // Command mode and @ scope mode list their own results; the list scrolls.
+    if (COMMAND_MODE.test(typed.trim()) || typed.trim().startsWith('@')) return usable;
     const seen = new Set(usable.map((r) => (['url', 'page', 'tab', 'bookmark', 'internal'].includes(r.kind) ? 'u:' + r.url.replace(/\/$/, '')
       : r.kind === 'answer' ? 'a' : 's:' + r.title.toLowerCase())));
     const extra = remote.filter((r) => {
@@ -297,11 +393,13 @@ input::selection { background: color-mix(in srgb, var(--accent) 38%, transparent
     return [...primary, ...answer, ...rest, ...history].slice(0, Math.max(maxRows, primary.length));
   }
 
-  function show(keepSel) {
+  function show(keepSel, restoreSel = null) {
     const prev = rows[sel];
     rows = merge();
     rowsFor = typed;
-    if (keepSel && prev) {
+    if (restoreSel != null) {
+      sel = rows.length ? Math.min(restoreSel, rows.length - 1) : 0;
+    } else if (keepSel && prev) {
       const i = rows.findIndex((r) => r.url === prev.url && r.kind === prev.kind);
       sel = i >= 0 ? i : 0;
     } else sel = 0;
@@ -310,11 +408,13 @@ input::selection { background: color-mix(in srgb, var(--accent) 38%, transparent
 
   // ---------- Searching ----------
 
-  async function update() {
+  async function update(restoreSel = null) {
+    syncScopePill();
     const id = ++seq;
     const q = typed;
     remote = [];
-    const suggestions = q.trim() ? send({ type: 'suggest', q }) : null;
+    const trimmed = q.trim();
+    const suggestions = trimmed && !trimmed.startsWith('@') && !COMMAND_MODE.test(trimmed) ? send({ type: 'suggest', q }) : null;
     let result = await send({ type: 'query', q });
     if (id !== seq || !isOpen) return;
     if (!Array.isArray(result)) {
@@ -325,7 +425,7 @@ input::selection { background: color-mix(in srgb, var(--accent) 38%, transparent
       if (id !== seq || !Array.isArray(result)) return;
     }
     local = result;
-    show(false);
+    show(false, restoreSel);
     autofill();
     if (!suggestions) return;
     const more = await suggestions;
@@ -349,6 +449,11 @@ input::selection { background: color-mix(in srgb, var(--accent) 38%, transparent
   function fillField() {
     const r = rows[sel];
     if (!r) return;
+    if (typed.trim().startsWith('@') || r.kind === 'scope') {
+      input.value = typed;
+      input.setSelectionRange(input.value.length, input.value.length);
+      return;
+    }
     if (r.kind === 'tab') {
       input.value = '';
       input.setSelectionRange(0, 0);
@@ -386,6 +491,14 @@ input::selection { background: color-mix(in srgb, var(--accent) 38%, transparent
 
   function go(e, row) {
     if (row && rowsFor === typed && !e.altKey) {
+      if (row.kind === 'scope') {
+        typed = `@${row.scope} `;
+        input.value = typed;
+        allowFill = false;
+        input.focus({ preventScroll: true });
+        input.setSelectionRange(typed.length, typed.length);
+        return update();
+      }
       // The calculator's answer: copy it.
       if (row.kind === 'answer' && row.copy) {
         copyText(row.copy);
@@ -426,7 +539,7 @@ input::selection { background: color-mix(in srgb, var(--accent) 38%, transparent
       return;
     }
     send({ type: 'open', row });
-    close(row.id !== 'close');
+    close(isPage ? false : row.id !== 'close');
   }
 
   function copyText(text) {
@@ -460,55 +573,182 @@ input::selection { background: color-mix(in srgb, var(--accent) 38%, transparent
   // The browser swallows your shortcut's key press, but letting go of the key still reaches the page. A key let
   // go that the page never saw go down, while its modifier was held, means the shortcut was just used: open right
   // away instead of waiting for argon's background worker, which may first have to wake up.
-  let shortcut = null;      // e.g. { mod: 'Control', code: 'KeyT' }
+  let shortcut = null;      // e.g. { mods: { ctrl: true, alt: false, shift: false, meta: false }, code: 'KeyT' }
   let modDownAt = -1e9;     // when the shortcut's modifier last went down
   let armed = false;        // the modifier went down and the shortcut's key hasn't been seen
+  let seenMods = { ctrl: false, alt: false, shift: false, meta: false };
   let pressed = new Set();  // keys the page saw go down since then
   let early = [];           // letters typed after the shortcut, before the palette appeared
   let lastToggle = -1e9;
   let selfOpened = -1e9;
 
-  const MODS = { Ctrl: 'Control', MacCtrl: 'Control', Alt: 'Alt', Shift: 'Shift', Command: 'Meta' };
+  const MODS = {
+    Ctrl: 'ctrl', MacCtrl: 'ctrl', Control: 'ctrl',
+    Alt: 'alt', Option: 'alt',
+    Shift: 'shift',
+    Command: 'meta', Meta: 'meta'
+  };
+  const KEY_TO_MOD = { Control: 'ctrl', Alt: 'alt', Shift: 'shift', Meta: 'meta' };
+
   function parseShortcut(s) {
-    const parts = (s || '').split('+');
+    const parts = (s || '').split('+').map((p) => p.trim()).filter(Boolean);
+    if (parts.length < 2) return null;
     const key = parts[parts.length - 1];
-    const code = /^[A-Z]$/.test(key) ? 'Key' + key : /^[0-9]$/.test(key) ? 'Digit' + key
+    const code = /^[A-Z]$/i.test(key) ? 'Key' + key.toUpperCase()
+      : /^[0-9]$/.test(key) ? 'Digit' + key
       : { Comma: 'Comma', Period: 'Period', Space: 'Space' }[key];
-    return parts.length > 1 && MODS[parts[0]] && code ? { mod: MODS[parts[0]], code } : null;
+    if (!code) return null;
+    const mods = { ctrl: false, alt: false, shift: false, meta: false };
+    for (let i = 0; i < parts.length - 1; i++) {
+      const m = MODS[parts[i]];
+      if (!m) return null;
+      mods[m] = true;
+    }
+    if (!mods.ctrl && !mods.alt && !mods.meta) return null;
+    return { mods, code };
+  }
+
+  function hasForbiddenMod(mods, e, pressedMod) {
+    if ((e.ctrlKey || pressedMod === 'ctrl') && !mods.ctrl) return true;
+    if ((e.altKey || pressedMod === 'alt') && !mods.alt) return true;
+    if ((e.shiftKey || pressedMod === 'shift') && !mods.shift) return true;
+    if ((e.metaKey || pressedMod === 'meta') && !mods.meta) return true;
+    return false;
+  }
+
+  function allRequiredModsSeen(mods) {
+    return (!mods.ctrl || seenMods.ctrl)
+      && (!mods.alt || seenMods.alt)
+      && (!mods.shift || seenMods.shift)
+      && (!mods.meta || seenMods.meta);
   }
 
   function watchShortcut(e) {
-    if (!shortcut || !e.isTrusted) return;
+    const flags = { ctrl: e.ctrlKey, alt: e.altKey, shift: e.shiftKey, meta: e.metaKey };
+    if (!shortcut || !e.isTrusted) {
+      if (e.type === 'keydown' || e.type === 'keyup') {
+        console.debug('[argon:diag] watchShortcut', {
+          type: e.type, key: e.key, code: e.code, ...flags, shortcut, matched: false,
+          reason: !shortcut ? 'no-configured-shortcut' : 'untrusted-event'
+        });
+      }
+      return;
+    }
     const now = performance.now();
+    const pressedMod = KEY_TO_MOD[e.key];
     if (e.type === 'keydown') {
-      if (e.key === shortcut.mod) {
-        if (!e.repeat) { modDownAt = now; armed = true; pressed = new Set(); early = []; }
+      if (pressedMod) {
+        if (hasForbiddenMod(shortcut.mods, e, pressedMod)) {
+          armed = false;
+          console.debug('[argon:diag] watchShortcut', {
+            type: e.type, key: e.key, code: e.code, ...flags, shortcut, matched: false, reason: 'forbidden-modifier-keydown'
+          });
+          return;
+        }
+        if (!e.repeat) {
+          if (!armed || now - modDownAt >= 1500) {
+            modDownAt = now;
+            armed = true;
+            pressed = new Set();
+            early = [];
+            seenMods = { ctrl: e.ctrlKey, alt: e.altKey, shift: e.shiftKey, meta: e.metaKey };
+          }
+          seenMods[pressedMod] = true;
+          console.debug('[argon:diag] watchShortcut', {
+            type: e.type, key: e.key, code: e.code, ...flags, shortcut, matched: false, reason: 'armed-modifier', seenMods: { ...seenMods }
+          });
+        }
       } else {
         pressed.add(e.code);
+        if (hasForbiddenMod(shortcut.mods, e, null)) {
+          armed = false;
+          console.debug('[argon:diag] watchShortcut', {
+            type: e.type, key: e.key, code: e.code, ...flags, shortcut, matched: false, reason: 'forbidden-modifier-nonmod'
+          });
+          return;
+        }
+        console.debug('[argon:diag] watchShortcut', {
+          type: e.type, key: e.key, code: e.code, ...flags, shortcut, matched: false, reason: 'recorded-keydown'
+        });
         // Letters typed straight after the shortcut (the modifier already let go) are meant for the palette.
         if (!isOpen && e.key.length === 1 && !e.ctrlKey && !e.metaKey && !e.altKey && now - modDownAt < 1500) early.push(e.key);
       }
-    } else if (e.type === 'keyup' && e.code === shortcut.code && armed && !pressed.has(e.code) && now - modDownAt < 1500) {
-      armed = false;
-      if (!isOpen && now - lastToggle > 700 && document.hasFocus()) {
-        selfOpened = now;
-        lastToggle = now;
-        open();
+    } else if (e.type === 'keyup') {
+      const codeMatch = e.code === shortcut.code;
+      const notPressed = !pressed.has(e.code);
+      const withinWindow = now - modDownAt < 1500;
+      const reqModsOk = allRequiredModsSeen(shortcut.mods);
+      const noForbidden = !hasForbiddenMod(shortcut.mods, e, null);
+      const matched = codeMatch && armed && notPressed && withinWindow && reqModsOk && noForbidden;
+      if (matched) {
+        armed = false;
+        const canOpen = !isOpen && now - lastToggle > 700 && document.hasFocus();
+        console.debug('[argon:diag] watchShortcut', {
+          type: e.type, key: e.key, code: e.code, ...flags, shortcut, matched: true,
+          reason: canOpen ? 'accepted-open' : 'accepted-suppressed', isOpen, hasFocus: document.hasFocus()
+        });
+        if (canOpen) {
+          selfOpened = now;
+          lastToggle = now;
+          open();
+        }
+      } else if (codeMatch || armed) {
+        console.debug('[argon:diag] watchShortcut', {
+          type: e.type, key: e.key, code: e.code, ...flags, shortcut, matched: false,
+          reason: !codeMatch ? 'code-mismatch' : !armed ? 'not-armed' : !notPressed ? 'keydown-was-seen' : !withinWindow ? 'window-expired' : !reqModsOk ? 'missing-required-mod' : 'forbidden-mod-keyup'
+        });
       }
     }
   }
 
   // ---------- Keyboard ----------
 
+  async function closeSelectedTab(row, at) {
+    if (!row || row.kind !== 'tab' || row.tabId == null) return;
+    const res = await send({ type: 'close-tab-result', targetTabId: row.tabId });
+    if (!isOpen) return;
+    if (res?.ok) {
+      await update(at);
+    } else if (res?.message) {
+      showNotice(res.message);
+    }
+  }
+
+  function matchesShortcut(e, combo) {
+    if (!combo) return false;
+    const parts = combo.split('+');
+    const key = parts[parts.length - 1];
+    const want = {
+      Ctrl: parts.includes('Ctrl'),
+      Alt: parts.includes('Alt'),
+      Shift: parts.includes('Shift'),
+      Meta: parts.includes('Meta')
+    };
+    if (e.ctrlKey !== want.Ctrl || e.altKey !== want.Alt || e.shiftKey !== want.Shift || e.metaKey !== want.Meta) return false;
+    const evKey = e.key?.length === 1 ? e.key.toUpperCase() : e.key === ' ' ? 'Space' : e.key;
+    if (evKey === key) return true;
+    const code = e.code || '';
+    const codeKey = code.startsWith('Key') ? code.slice(3)
+      : code.startsWith('Digit') ? code.slice(5)
+      : code;
+    return codeKey === key;
+  }
+
   // Registered on the window before the page's own listeners (argon loads as the page starts), so pages with
   // single-key shortcuts (YouTube, GitHub, Gmail) never see what you type into the palette.
   function onKey(e) {
     watchShortcut(e);
     if (!isOpen) return;
-    // Esc always closes, even if the page managed to pull focus away from the palette.
+    // Esc always closes (or exits active @ scope first), even if the page managed to pull focus away from the palette.
     if (e.key === 'Escape' && e.type === 'keydown' && !e.isComposing) {
       e.preventDefault();
       e.stopImmediatePropagation();
+      if (parseScope(typed)) {
+        typed = '';
+        input.value = '';
+        allowFill = false;
+        return update();
+      }
       return close(false);
     }
     if (!e.composedPath().includes(host)) {
@@ -525,19 +765,40 @@ input::selection { background: color-mix(in srgb, var(--accent) 38%, transparent
 
   function handleKey(e) {
     if (e.isComposing) return;
+    if (!e.repeat && closeTabShortcut && rows[sel]?.kind === 'tab' && matchesShortcut(e, closeTabShortcut)) {
+      console.debug('[argon:diag] handleKey', { branch: 'close-tab-shortcut', key: e.key, code: e.code, targetTabId: rows[sel].tabId });
+      e.preventDefault();
+      e.stopPropagation();
+      e.stopImmediatePropagation();
+      return closeSelectedTab(rows[sel], sel);
+    }
     const k = e.key;
-    if (k === 'Escape') { e.preventDefault(); return close(false); }
-    if (k === 'Tab') { e.preventDefault(); return move(e.shiftKey ? -1 : 1); }
-    if (k === 'ArrowDown') { e.preventDefault(); return move(1); }
-    if (k === 'ArrowUp') { e.preventDefault(); return move(-1); }
-    if (k === 'Enter') { e.preventDefault(); return go(e, rows[sel]); }
-    if (k === 'Delete' && e.shiftKey && rows[sel]?.removable) { e.preventDefault(); return forget(); }
+    if (k === 'Escape') {
+      const inScope = Boolean(parseScope(typed));
+      console.debug('[argon:diag] handleKey', { branch: inScope ? 'escape-exit-scope' : 'escape-close', key: e.key, code: e.code });
+      e.preventDefault();
+      if (inScope) {
+        typed = '';
+        input.value = '';
+        allowFill = false;
+        return update();
+      }
+      return close(false);
+    }
+    if (k === 'Tab') { console.debug('[argon:diag] handleKey', { branch: 'tab-nav', key: e.key, code: e.code }); e.preventDefault(); return move(e.shiftKey ? -1 : 1); }
+    if (k === 'ArrowDown') { console.debug('[argon:diag] handleKey', { branch: 'arrow-down', key: e.key, code: e.code }); e.preventDefault(); return move(1); }
+    if (k === 'ArrowUp') { console.debug('[argon:diag] handleKey', { branch: 'arrow-up', key: e.key, code: e.code }); e.preventDefault(); return move(-1); }
+    if (k === 'Enter') { console.debug('[argon:diag] handleKey', { branch: 'enter', key: e.key, code: e.code, rowKind: rows[sel]?.kind ?? null }); e.preventDefault(); return go(e, rows[sel]); }
+    if (k === 'Delete' && e.shiftKey && rows[sel]?.removable) { console.debug('[argon:diag] handleKey', { branch: 'shift-delete-forget', key: e.key, code: e.code }); e.preventDefault(); return forget(); }
     // Right arrow or End at the end of an autofill accepts it.
     if ((k === 'ArrowRight' || k === 'End') && input.selectionEnd === input.value.length && input.selectionStart < input.selectionEnd) {
+      console.debug('[argon:diag] handleKey', { branch: 'autofill-accept', key: e.key, code: e.code });
       typed = input.value;
       allowFill = false;
       update();
+      return;
     }
+    console.debug('[argon:diag] handleKey', { branch: 'unhandled', key: e.key, code: e.code, ctrl: e.ctrlKey, alt: e.altKey, shift: e.shiftKey, meta: e.metaKey });
   }
 
   // ---------- Mouse ----------
@@ -558,7 +819,12 @@ input::selection { background: color-mix(in srgb, var(--accent) 38%, transparent
     if (e.button > 1) return;
     const li = e.target.closest?.('.row');
     const i = li ? [...list.children].indexOf(li) : -1;
-    if (i >= 0) go(e, rows[i]);
+    if (i < 0) return;
+    if (e.target.closest?.('.tab-close')) {
+      e.preventDefault();
+      return closeSelectedTab(rows[i], i);
+    }
+    go(e, rows[i]);
   });
   backdrop?.addEventListener('mousedown', (e) => { e.preventDefault(); close(false); });
   // Scrolling over the backdrop shouldn't scroll the page underneath.
@@ -593,7 +859,9 @@ input::selection { background: color-mix(in srgb, var(--accent) 38%, transparent
     attach();
     host.style.setProperty('display', 'block', 'important');
     // The top layer puts the palette above everything, even fullscreen videos and the page's own dialogs.
-    try { host.popover = 'manual'; host.showPopover(); } catch { /* still on top via z-index */ }
+    if (!isPopup) {
+      try { host.popover = 'manual'; host.showPopover(); } catch { /* still on top via z-index */ }
+    }
     // Anything you already typed after the shortcut carries over into the field.
     const seed = performance.now() - modDownAt < 1500 ? early.join('') : '';
     early = [];
@@ -613,6 +881,23 @@ input::selection { background: color-mix(in srgb, var(--accent) 38%, transparent
     update();
   }
 
+  function closeSurface() {
+    if (isPopup) {
+      console.debug('[argon:diag] fallback.close_popup', { targetTabId, url: location.href });
+      window.close();
+      return;
+    }
+    if (isPage) {
+      if (chrome.tabs?.getCurrent) {
+        chrome.tabs.getCurrent((t) => {
+          console.debug('[argon:diag] fallback.close_page', { fallbackTabId: t?.id ?? null, url: location.href });
+          if (t?.id != null) chrome.tabs.remove(t.id).catch(() => window.close());
+          else window.close();
+        });
+      } else window.close();
+    }
+  }
+
   // `note`: a short message (like "Link copied") left on screen for a moment after the palette closes.
   function close(navigating, note) {
     if (!isOpen) return;
@@ -626,8 +911,17 @@ input::selection { background: color-mix(in srgb, var(--accent) 38%, transparent
       toastEl.textContent = note;
       host.style.setProperty('pointer-events', 'none', 'important'); // the page stays clickable underneath
       clearTimeout(toastTimer);
-      toastTimer = setTimeout(hide, 1400);
-    } else hide();
+      toastTimer = setTimeout(() => {
+        hide();
+        if (isPopup || (isPage && !navigating)) closeSurface();
+      }, isPopup ? 900 : 1400);
+    } else {
+      hide();
+      if (isPopup || (isPage && !navigating)) {
+        closeSurface();
+        return;
+      }
+    }
     // Put focus back where you were, unless you're leaving for another page.
     if (!navigating && lastFocus?.isConnected && lastFocus !== document.body) {
       try { lastFocus.focus({ preventScroll: true }); } catch { /* fine */ }
@@ -648,6 +942,7 @@ input::selection { background: color-mix(in srgb, var(--accent) 38%, transparent
   // take focus from the browser's toolbar, so the address bar keeps it.
   function toggle() {
     lastToggle = performance.now();
+    console.debug('[argon:diag] palette.toggle', { surface: SURFACE, url: location.href, targetTabId, isOpen, hasFocus: document.hasFocus() });
     if (isOpen) { close(false); return true; }
     if (!document.hasFocus()) return false;
     open();
@@ -660,6 +955,7 @@ input::selection { background: color-mix(in srgb, var(--accent) 38%, transparent
 
   function onMessage(msg, _sender, reply) {
     if (msg?.type === 'open-with') {
+      console.debug('[argon:diag] palette.onMessage.open-with', { surface: SURFACE, url: location.href, isOpen });
       if (!isOpen) open();
       typed = (msg.seed || '').trim();
       input.value = typed;
@@ -668,6 +964,7 @@ input::selection { background: color-mix(in srgb, var(--accent) 38%, transparent
       return void reply('ok');
     }
     if (msg?.type !== 'toggle') return;
+    console.debug('[argon:diag] palette.onMessage.toggle', { surface: SURFACE, url: location.href, isOpen, sinceSelfOpened: performance.now() - selfOpened });
     // Already opened when the shortcut's key was let go: this is the same shortcut arriving late.
     if (performance.now() - selfOpened < 1000) {
       selfOpened = -1e9;
@@ -683,6 +980,8 @@ input::selection { background: color-mix(in srgb, var(--accent) 38%, transparent
     const n = Number(s.maxRows);
     maxRows = Number.isFinite(n) ? Math.min(12, Math.max(5, Math.round(n))) : MAX_ROWS;
     root.style.setProperty('--rows', String(maxRows));
+    if (isPopup) document.documentElement.style.setProperty('--rows', String(maxRows));
+    closeTabShortcut = typeof s.closeTabShortcut === 'string' ? s.closeTabShortcut : '';
   }
 
   // Which shortcut to watch for (argon's background keeps it in storage).
@@ -729,6 +1028,11 @@ input::selection { background: color-mix(in srgb, var(--accent) 38%, transparent
 
   window.__argon = { alive, destroy, toggle };
   document.querySelectorAll?.('argon-palette').forEach((el) => el !== host && el.remove());
+
+  if (isPopup || isPage) {
+    targetTabReady.then(() => open());
+    return true;
+  }
 
   // Legacy direct-link support for the retired custom New Tab page.
   if (location.protocol === 'chrome-extension:' && location.hash === '#palette') {

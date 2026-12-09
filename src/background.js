@@ -4,6 +4,8 @@
 importScripts('registry.js');
 
 const PALETTE_FILE = 'src/palette.js';
+const POPUP_FILE = 'src/popup.html';
+const FALLBACK_PAGE = 'src/palette.html';
 const BANGS_URL = 'https://services.helium.imput.net/bangs.json'; // the same list Helium's address bar uses
 const BANGS_MAX_AGE = 3 * 24 * 3600e3;
 const DAY = 24 * 3600e3;
@@ -11,6 +13,22 @@ const DAY = 24 * 3600e3;
 const isBlank = (url = '') =>
   /^(chrome|edge|brave|helium):\/\/(newtab|new-tab-page)\b/.test(url) || url === 'about:blank' || url === '';
 const isInternalUrl = (url = '') => /^(about|chrome|edge|brave|helium):/i.test(url);
+const isFallbackPage = (url = '') => url.startsWith(chrome.runtime.getURL(FALLBACK_PAGE));
+const isOwnExtensionPage = (url = '') => url.startsWith(chrome.runtime.getURL(''));
+
+function isRestrictedUrl(url = '') {
+  if (!url) return true;
+  if (/^(about|chrome|edge|brave|helium|devtools|view-source|chrome-search|chrome-untrusted|chrome-extension|moz-extension):/i.test(url)) {
+    return true;
+  }
+  if (/^https:\/\/(chrome\.google\.com\/webstore|chromewebstore\.google\.com)\b/i.test(url)) {
+    return true;
+  }
+  if (/^(https?|file):\/\/[^?#]+\.pdf(?:$|[?#])/i.test(url)) {
+    return true;
+  }
+  return false;
+}
 
 // ---------- Argon Settings ----------
 
@@ -24,7 +42,8 @@ const DEFAULT_SETTINGS = {
   showSuggest: true,
   showCalculator: true,
   inlineAutofill: true,
-  contextMenus: true
+  contextMenus: true,
+  closeTabShortcut: ''
 };
 
 const SEARCH_ENGINES = {
@@ -39,6 +58,29 @@ const SEARCH_ENGINES = {
 let settings = { ...DEFAULT_SETTINGS };
 let settingsLoaded = null;
 
+const MOD_ORDER = ['Ctrl', 'Alt', 'Shift', 'Meta'];
+const MOD_ALIASES = { ctrl: 'Ctrl', control: 'Ctrl', alt: 'Alt', option: 'Alt', shift: 'Shift', meta: 'Meta', cmd: 'Meta', command: 'Meta' };
+const RESERVED_SHORTCUTS = new Set(['Alt+Space', 'Ctrl+W', 'Meta+W', 'Shift+Delete']);
+
+function normalizeShortcut(raw) {
+  if (typeof raw !== 'string') return '';
+  const parts = raw.split('+').map((p) => p.trim()).filter(Boolean);
+  if (parts.length < 2) return '';
+  const mods = new Set();
+  let key = '';
+  for (let i = 0; i < parts.length; i++) {
+    const alias = MOD_ALIASES[parts[i].toLowerCase()];
+    if (alias && i < parts.length - 1) mods.add(alias);
+    else if (i === parts.length - 1 && !alias) key = parts[i];
+    else return '';
+  }
+  if (!mods.size || (!mods.has('Ctrl') && !mods.has('Alt') && !mods.has('Meta'))) return '';
+  const normKey = key.length === 1 ? key.toUpperCase() : key;
+  if (!normKey || ['Enter', 'Tab', 'Escape', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(normKey)) return '';
+  const combo = [...MOD_ORDER.filter((m) => mods.has(m)), normKey].join('+');
+  return RESERVED_SHORTCUTS.has(combo) ? '' : combo;
+}
+
 function sanitizeSettings(raw) {
   const s = { ...DEFAULT_SETTINGS, ...(raw && typeof raw === 'object' ? raw : {}) };
   if (!SEARCH_ENGINES[s.searchEngine]) s.searchEngine = DEFAULT_SETTINGS.searchEngine;
@@ -47,6 +89,7 @@ function sanitizeSettings(raw) {
   for (const k of ['backdropBlur', 'showTabs', 'showBookmarks', 'showHistory', 'showSuggest', 'showCalculator', 'inlineAutofill', 'contextMenus']) {
     s[k] = Boolean(s[k]);
   }
+  s.closeTabShortcut = normalizeShortcut(s.closeTabShortcut);
   return s;
 }
 
@@ -94,7 +137,7 @@ chrome.storage.onChanged.addListener((changes, area) => {
 chrome.commands.onCommand.addListener(onShortcut);
 async function onShortcut(cmd, tab) {
   tab ??= (await chrome.tabs.query({ active: true, lastFocusedWindow: true }))[0];
-  if (cmd === 'close-tab') return tab?.pinned ? undefined : closeTab(tab); // pinned tabs are safe from Ctrl+W
+  console.debug('[argon:diag] onShortcut', { cmd, tabId: tab?.id ?? null, url: tab?.pendingUrl || tab?.url || '' });
   if (cmd !== 'toggle-palette') return;
   toggle(tab);
   saveShortcut();
@@ -111,7 +154,8 @@ async function closeTab(tab) {
   await chrome.tabs.create({ windowId: tab.windowId, url: 'chrome://newtab/' });
   await chrome.tabs.remove(tab.id);
 }
-chrome.action.onClicked.addListener(toggle);
+chrome.action.onClicked.addListener((tab) => toggle(tab, { fromAction: true }));
+chrome.action?.setPopup?.({ popup: '' }).catch?.(() => {});
 
 chrome.runtime.onInstalled.addListener(({ reason }) => {
   ArgonRegistry.ensureRegistry();
@@ -123,26 +167,125 @@ chrome.runtime.onInstalled.addListener(({ reason }) => {
 async function saveShortcut() {
   const cmd = (await chrome.commands.getAll()).find((c) => c.name === 'toggle-palette');
   const shortcut = cmd?.shortcut || '';
+  console.debug('[argon:diag] commands.getAll toggle-palette', { shortcut });
   const { shortcut: saved } = await chrome.storage.local.get('shortcut');
   if (saved !== shortcut) await chrome.storage.local.set({ shortcut });
 }
 saveShortcut();
 
-async function toggle(tab) {
-  if (!tab) return;
-
-  // Already in the page (it's loaded on every page as it starts): just toggle it. Nothing else runs first.
-  const reply = await chrome.tabs.sendMessage(tab.id, { type: 'toggle' }, { frameId: 0 }).catch(() => null);
-  warm(); // load history while you start typing
-  if (reply === 'ok') return;
-
-  // You're typing in the address bar (or other browser UI) of a real page: stay there.
-  if (reply === 'nofocus') return;
-
-  // Pages opened before argon was installed or updated don't have it yet: inject it, and it opens itself.
+async function openPopup(tab) {
+  if (typeof chrome.action?.openPopup !== 'function' || typeof chrome.action?.setPopup !== 'function') {
+    return false;
+  }
+  const tabId = tab?.id;
+  const setOpts = tabId != null ? { tabId, popup: POPUP_FILE } : { popup: POPUP_FILE };
+  const clearOpts = tabId != null ? { tabId, popup: '' } : { popup: '' };
   try {
-    await chrome.scripting.executeScript({ target: { tabId: tab.id, frameIds: [0] }, files: [PALETTE_FILE] });
-  } catch { /* Restricted pages cannot host the palette; leave the browser exactly as it is. */ }
+    await chrome.action.setPopup(setOpts);
+    if (tab?.windowId != null) {
+      try {
+        await chrome.action.openPopup({ windowId: tab.windowId });
+        return true;
+      } catch {
+        // Older Chromium variants may reject options or require default openPopup()
+      }
+    }
+    await chrome.action.openPopup();
+    return true;
+  } catch {
+    return false;
+  } finally {
+    chrome.action.setPopup(clearOpts).catch(() => {});
+  }
+}
+
+async function openFallbackPage(tab) {
+  const baseUrl = chrome.runtime.getURL(FALLBACK_PAGE);
+  const hash = tab?.id != null ? `#tab=${tab.id}` : '';
+  const existing = await chrome.tabs.query({ url: baseUrl + '*' }).catch(() => []);
+  const match = tab?.windowId != null
+    ? existing.find((t) => t.windowId === tab.windowId)
+    : existing[0];
+  if (match) {
+    const updateOpts = { active: true };
+    if (tab?.id != null && match.id !== tab.id) updateOpts.openerTabId = tab.id;
+    console.debug('[argon:diag] fallback.reuse', { fallbackTabId: match.id, windowId: match.windowId, sourceTabId: tab?.id ?? null, url: match.url || '' });
+    await chrome.tabs.update(match.id, updateOpts);
+    await chrome.windows.update(match.windowId, { focused: true }).catch(() => {});
+    return true;
+  }
+  const created = await chrome.tabs.create({
+    url: baseUrl + hash,
+    windowId: tab?.windowId,
+    index: tab ? tab.index + 1 : undefined,
+    openerTabId: tab?.id,
+    active: true
+  });
+  console.debug('[argon:diag] fallback.create', { fallbackTabId: created?.id ?? null, windowId: created?.windowId ?? null, sourceTabId: tab?.id ?? null, url: baseUrl + hash });
+  return true;
+}
+
+async function activateFallback(tab) {
+  warm();
+  if (await openPopup(tab)) return;
+  await openFallbackPage(tab);
+}
+
+let toggling = false;
+async function toggle(tab, { fromAction = false } = {}) {
+  if (toggling) {
+    console.debug('[argon:diag] toggle.skipped_in_flight', { fromAction, tabId: tab?.id ?? null });
+    return;
+  }
+  toggling = true;
+  try {
+    console.debug('[argon:diag] toggle.enter', { source: fromAction ? 'action' : 'command', tabId: tab?.id ?? null, url: tab?.pendingUrl || tab?.url || '' });
+    if (!tab) {
+      await activateFallback(null);
+      return;
+    }
+
+    const url = tab.pendingUrl || tab.url || '';
+    if (isOwnExtensionPage(url)) {
+      const reply = await chrome.tabs.sendMessage(tab.id, { type: 'toggle' }, { frameId: 0 }).catch(() => null);
+      console.debug('[argon:diag] toggle.own_extension', { tabId: tab.id, url, reply });
+      if (reply === 'ok') { warm(); return; }
+      if (isFallbackPage(url)) return;
+      await activateFallback(tab);
+      return;
+    }
+
+    if (!isRestrictedUrl(url)) {
+      // Already in the page (it's loaded on every page as it starts): just toggle it. Nothing else runs first.
+      const reply = await chrome.tabs.sendMessage(tab.id, { type: 'toggle' }, { frameId: 0 }).catch(() => null);
+      console.debug('[argon:diag] toggle.sendMessage', { tabId: tab.id, url, reply });
+      warm(); // load history while you start typing
+      if (reply === 'ok') return;
+
+      // You're typing in the address bar (or other browser UI) of a real page: stay there on shortcut,
+      // but open popup if the user explicitly clicked the toolbar icon.
+      if (reply === 'nofocus') {
+        if (fromAction) await activateFallback(tab);
+        return;
+      }
+
+      // Pages opened before argon was installed or updated don't have it yet: inject it, and it opens itself.
+      try {
+        const res = await chrome.scripting.executeScript({ target: { tabId: tab.id, frameIds: [0] }, files: [PALETTE_FILE] });
+        console.debug('[argon:diag] toggle.executeScript', { tabId: tab.id, url, result: res?.[0]?.result });
+        if (res?.[0]?.result !== false) return;
+        if (!fromAction) return;
+      } catch (err) {
+        console.debug('[argon:diag] toggle.executeScript_error', { tabId: tab.id, url, error: String(err?.message || err) });
+      }
+    } else {
+      console.debug('[argon:diag] toggle.restricted_url', { tabId: tab.id, url });
+    }
+
+    await activateFallback(tab);
+  } finally {
+    toggling = false;
+  }
 }
 
 // ---------- Messages from the palette ----------
@@ -155,6 +298,7 @@ chrome.runtime.onMessage.addListener((msg, sender, reply) => {
   else if (msg.type === 'open') run = msg.row ? openRow(msg.row, msg.mode, tabId) : open(msg.url, msg.mode, tabId);
   else if (msg.type === 'go') run = query(msg.q, tabId).then((rows) => rows[0] && openRow(rows[0], msg.mode, tabId));
   else if (msg.type === 'remove') run = remove(msg.row);
+  else if (msg.type === 'close-tab-result') run = closeTabResult(msg.targetTabId);
   else if (msg.type === 'ping') run = Promise.resolve(warm()).then(() => true);
   else if (msg.type === 'shortcuts') run = chrome.tabs.create({ url: 'chrome://extensions/shortcuts' });
   else if (msg.type === 'get-settings') run = loadSettings();
@@ -178,13 +322,20 @@ chrome.runtime.onMessage.addListener((msg, sender, reply) => {
 // An open tab is switched to rather than opened again. Leaving a blank tab for it closes the blank tab.
 async function openRow(row, mode, tabId) {
   if (row.kind === 'command') return runCommand(row.id, tabId);
+  if (row.kind === 'closed') {
+    if (!row.sessionId || !chrome.sessions?.restore) return { error: 'Cannot restore closed tab' };
+    await chrome.sessions.restore(row.sessionId);
+    const origin = tabId != null ? await chrome.tabs.get(tabId).catch(() => null) : null;
+    if (origin && (isBlank(origin.url) || isFallbackPage(origin.url))) chrome.tabs.remove(origin.id).catch(() => {});
+    return;
+  }
   if (row.kind !== 'tab') return open(row.url, mode, tabId);
   const target = await chrome.tabs.get(row.tabId).catch(() => null);
   if (!target) return open(row.url, mode, tabId);
   await chrome.tabs.update(target.id, { active: true });
   await chrome.windows.update(target.windowId, { focused: true });
   const origin = tabId != null ? await chrome.tabs.get(tabId).catch(() => null) : null;
-  if (origin && origin.id !== target.id && isBlank(origin.url)) chrome.tabs.remove(origin.id).catch(() => {});
+  if (origin && origin.id !== target.id && (isBlank(origin.url) || isFallbackPage(origin.url))) chrome.tabs.remove(origin.id).catch(() => {});
 }
 
 // mode: 'new' (default: a new tab next to this one, like Ctrl+T would have), 'here' (this tab),
@@ -193,7 +344,7 @@ async function open(url, mode = 'new', tabId) {
   if (!url) return;
   try {
     const origin = tabId != null ? await chrome.tabs.get(tabId).catch(() => null) : null;
-    if (origin && (mode === 'here' || isBlank(origin.url))) {
+    if (origin && (mode === 'here' || isBlank(origin.url) || (mode === 'new' && isFallbackPage(origin.url)))) {
       await chrome.tabs.update(origin.id, { url, active: true });
       return;
     }
@@ -539,7 +690,16 @@ const searchRow = (e) => ({
   url: e.search.url, fill: e.search.q, removable: true, engine: e.search.engine
 });
 const pageRow = (e) => ({ kind: 'page', title: e.title || cleanUrl(e.url), subtitle: e.title ? cleanUrl(e.url) : '', url: e.url, fill: e.url, removable: true });
-const tabRow = (t) => ({ kind: 'tab', title: t.title || cleanUrl(t.url), subtitle: cleanUrl(t.url), url: t.url, fill: t.url, tabId: t.tabId, windowId: t.windowId });
+const tabRow = (t) => ({
+  kind: 'tab',
+  title: t.title || cleanUrl(t.url) || t.url || 'Browser Tab',
+  subtitle: t.url ? (t.internal ? t.url : cleanUrl(t.url)) : 'Browser tab',
+  url: t.url,
+  fill: t.url || t.title || '',
+  tabId: t.tabId,
+  windowId: t.windowId,
+  internal: Boolean(t.internal)
+});
 const bookmarkRow = (e) => ({ kind: 'bookmark', title: e.title || cleanUrl(e.url), subtitle: cleanUrl(e.url), url: e.url, fill: e.url });
 const googleRow = (q) => ({ kind: 'google', title: q, subtitle: `${searchEngineName()} Search`, action: `Search ${searchEngineName()}`, url: googleUrl(q), fill: q });
 const internalRow = (e, priority = false) => ({
@@ -589,14 +749,33 @@ let tabsCache = null;
 for (const ev of [chrome.tabs.onCreated, chrome.tabs.onRemoved, chrome.tabs.onUpdated, chrome.tabs.onActivated,
   chrome.tabs.onReplaced, chrome.tabs.onAttached, chrome.tabs.onDetached]) ev.addListener(() => { tabsCache = null; });
 
+function tabEntry(t) {
+  const url = t.pendingUrl || t.url || '';
+  if (isFallbackPage(url) || /^(chrome|moz)-extension:/i.test(url)) return null;
+  if (!url && !t.title) return null;
+  const internal = !/^(https?|file):/i.test(url);
+  let host = '';
+  if (url) {
+    try { host = new URL(url).hostname.replace(/^www\./, ''); } catch { host = ''; }
+  }
+  const search = !internal && url ? searchOf(url) : null;
+  const title = (search ? search.q : t.title || '').trim();
+  return {
+    url, host, title, search, internal,
+    tl: title.toLowerCase(), cl: url ? cleanUrl(url).toLowerCase() : '',
+    visits: 1, typed: 0, last: t.lastAccessed || 0,
+    tabId: t.id, windowId: t.windowId
+  };
+}
+
 // Every open page except the one you're on, most recently used first.
 async function openTabs(tabId) {
   const tabs = await (tabsCache ??= chrome.tabs.query({}));
   const out = [];
   for (const t of tabs) {
-    if (t.id === tabId || isBlank(t.url) || !t.url) continue;
-    const e = entry({ url: t.url, title: t.title, visitCount: 1, lastVisitTime: t.lastAccessed || 0 });
-    if (e) out.push({ ...e, tabId: t.id, windowId: t.windowId });
+    if (t.id === tabId) continue;
+    const e = tabEntry(t);
+    if (e) out.push(e);
   }
   return out.sort((a, b) => b.last - a.last);
 }
@@ -618,10 +797,147 @@ async function bookmarks() {
   return out;
 }
 
+async function closeTabResult(targetTabId) {
+  if (targetTabId == null) return { ok: false, reason: 'missing', message: 'Tab not found' };
+  const target = await chrome.tabs.get(targetTabId).catch(() => null);
+  if (!target) return { ok: false, reason: 'missing', message: 'Tab already closed' };
+  const url = target.pendingUrl || target.url || '';
+  if (isFallbackPage(url)) return { ok: false, reason: 'fallback', message: 'Cannot close Argon fallback tab' };
+  if (target.pinned) return { ok: false, reason: 'pinned', message: 'Pinned tab cannot be closed' };
+  const winTabs = await chrome.tabs.query({ windowId: target.windowId }).catch(() => []);
+  if (winTabs.length <= 1) return { ok: false, reason: 'last-tab', message: 'Cannot close the last tab in this window' };
+  try {
+    await chrome.tabs.remove(target.id);
+    tabsCache = null;
+    return { ok: true };
+  } catch (e) {
+    return { ok: false, reason: 'error', message: String(e?.message || e) };
+  }
+}
+
+const SCOPES = [
+  { id: 'tabs', label: 'Tabs', icon: 'window', desc: 'Search currently open tabs' },
+  { id: 'bookmarks', label: 'Bookmarks', icon: 'bookmark', desc: 'Search saved bookmarks' },
+  { id: 'history', label: 'History', icon: 'history', desc: 'Search browsing history' },
+  { id: 'closed', label: 'Closed', icon: 'restore', desc: 'Restore recently closed tabs' },
+  { id: 'actions', label: 'Actions', icon: 'command', desc: 'Run Argon and browser actions' }
+];
+
+function parseScopeQuery(raw) {
+  const lead = raw.replace(/^\s+/, '');
+  if (!lead.startsWith('@')) return null;
+  const m = lead.match(/^@([a-z]*)(?:\s+(.*))?$/i);
+  if (!m) return null;
+  const token = (m[1] || '').toLowerCase();
+  const hasSpace = /\s/.test(lead.slice(1));
+  const exact = SCOPES.find((s) => s.id === token);
+  if (exact && (hasSpace || token.length === exact.id.length)) {
+    return { mode: 'scope', scope: exact.id, query: (m[2] || '').trim() };
+  }
+  if (!hasSpace) return { mode: 'picker', prefix: token };
+  return null;
+}
+
+async function closedTabs() {
+  if (!chrome.sessions?.getRecentlyClosed) return [];
+  let sessions = [];
+  try {
+    sessions = await chrome.sessions.getRecentlyClosed({ maxResults: 25 });
+  } catch { return []; }
+  const out = [];
+  for (const s of sessions) {
+    const list = s.tab ? [s.tab] : (s.window?.tabs || []);
+    for (const t of list) {
+      const url = t.url || '';
+      if (!url || isFallbackPage(url)) continue;
+      const e = tabEntry({ ...t, lastAccessed: (s.lastModified || 0) * 1000 });
+      if (!e) continue;
+      out.push({
+        ...e,
+        sessionId: t.sessionId || s.window?.sessionId,
+        lastModified: s.lastModified || 0
+      });
+    }
+  }
+  return out;
+}
+
+const closedRow = (c) => ({
+  kind: 'closed',
+  title: c.title || cleanUrl(c.url) || c.url || 'Closed Tab',
+  subtitle: c.url ? (c.internal ? c.url : cleanUrl(c.url)) : 'Recently closed',
+  url: c.url,
+  fill: c.url || c.title || '',
+  sessionId: c.sessionId,
+  internal: Boolean(c.internal)
+});
+
+async function scopedQuery(parsed, tabId) {
+  if (parsed.mode === 'picker') {
+    return SCOPES
+      .filter((s) => !parsed.prefix || s.id.startsWith(parsed.prefix) || s.label.toLowerCase().startsWith(parsed.prefix))
+      .map((s) => ({
+        kind: 'scope',
+        scope: s.id,
+        icon: s.icon,
+        title: `@${s.id}`,
+        subtitle: s.desc,
+        badge: 'Scope',
+        action: 'Select'
+      }));
+  }
+
+  const q = parsed.query.replace(/\s+/g, ' ').trim();
+  const phrase = q.toLowerCase();
+  const terms = phrase ? phrase.split(' ') : [];
+  const max = settings.maxRows;
+  const matchList = (list) => {
+    if (!terms.length) return list;
+    return list
+      .map((item) => ({ item, score: matchScore(terms, phrase, item) }))
+      .filter((x) => x.score > 0)
+      .sort((a, b) => b.score - a.score || b.item.last - a.item.last)
+      .map((x) => x.item);
+  };
+
+  if (parsed.scope === 'tabs') {
+    const tabs = await openTabs(tabId);
+    return matchList(tabs).map(tabRow);
+  }
+  if (parsed.scope === 'bookmarks') {
+    const saved = await bookmarks();
+    return matchList(saved).slice(0, Math.max(max, 20)).map(bookmarkRow);
+  }
+  if (parsed.scope === 'history') {
+    const items = q
+      ? await historyItems(q)
+      : (await chrome.history.search({ text: '', startTime: 0, maxResults: 80 })).map(entry).filter(Boolean);
+    const list = terms.length
+      ? items
+          .map((e) => ({ e, score: matchScore(terms, phrase, e) + 0.8 * frecency(e, Date.now()) }))
+          .filter((x) => matchScore(terms, phrase, x.e) > 0)
+          .sort((a, b) => b.score - a.score)
+          .map((x) => x.e)
+      : items;
+    return list.slice(0, Math.max(max, 20)).map((e) => (e.search ? searchRow(e) : pageRow(e)));
+  }
+  if (parsed.scope === 'closed') {
+    const closed = await closedTabs();
+    return matchList(closed).slice(0, Math.max(max, 20)).map(closedRow);
+  }
+  if (parsed.scope === 'actions') {
+    const origin = tabId != null ? await chrome.tabs.get(tabId).catch(() => null) : null;
+    return commandRows(q, origin);
+  }
+  return [];
+}
+
 // ---------- Building results ----------
 
 async function query(raw, tabId) {
   await loadSettings();
+  const scopeParsed = parseScopeQuery(raw);
+  if (scopeParsed) return scopedQuery(scopeParsed, tabId);
   const q = raw.replace(/^\s+/, '').replace(/\s+/g, ' ');
   const trimmed = q.trim();
   if (!trimmed) return recent(tabId);
@@ -668,7 +984,9 @@ async function query(raw, tabId) {
   const pages = new Map(); // address without its ?query -> row, so tracking or bot-check variants of a page don't pile up
   const add = (row) => {
     const r = asTab(row);
-    const key = r.kind === 'history' || r.kind === 'google' ? 's:' + r.title.toLowerCase() : 'u:' + cleanUrl(r.url).toLowerCase();
+    const key = r.kind === 'history' || r.kind === 'google'
+      ? 's:' + r.title.toLowerCase()
+      : r.url ? 'u:' + cleanUrl(r.url).toLowerCase() : 'tab:' + r.tabId;
     if (seen.has(key)) return false;
     if (r.kind === 'page') {
       const path = cleanUrl(r.url.replace(/[?#].*$/, '')).toLowerCase();
@@ -706,7 +1024,7 @@ async function query(raw, tabId) {
   let autofillRow = null;
   if (fill) {
     const host = fill.kind === 'url' && fill.title;
-    const tab = host && tabs.find((t) => t.host === host);
+    const tab = host && tabs.find((t) => !t.internal && t.host === host);
     const row = tab ? { ...tabRow(tab), complete: fill.complete } : fill;
     if (row.kind === 'tab') add(row);
     else autofillRow = row;
@@ -771,7 +1089,7 @@ async function recent(tabId) {
     rows.push(row);
   };
   for (const t of tabs) {
-    seen.add('u:' + t.cl);
+    if (t.cl) seen.add('u:' + t.cl);
     rows.push(tabRow(t));
   }
   const saved = settings.showBookmarks ? await bookmarks() : [];
