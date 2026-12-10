@@ -55,7 +55,6 @@
     duplicate: svg('<rect x="3.5" y="6" width="9.5" height="10.5" rx="2"/><path d="M7 3.5h7.5a2 2 0 0 1 2 2V13"/>'),
     sound: svg('<path d="M4 8v4h3l4 3.5v-11L7 8H4z"/><path d="M14 7.5a3.5 3.5 0 0 1 0 5M15.75 5.5a6 6 0 0 1 0 9"/>'),
     reload: svg('<path d="M15.75 10a5.75 5.75 0 1 1-1.7-4.1"/><path d="M14.5 3v3.5H11"/>'),
-    close: svg('<path d="m5.5 5.5 9 9M14.5 5.5l-9 9"/>'),
     copy: svg('<path d="M8.5 11.5 11.5 8.5M7 9.5 5.5 11a2.5 2.5 0 0 0 3.5 3.5l1.5-1.5M13 10.5 14.5 9A2.5 2.5 0 0 0 11 5.5L9.5 7"/>'),
     pip: svg('<rect x="3" y="4.5" width="14" height="11" rx="2"/><rect x="10" y="10" width="5" height="3.5" rx="1"/>'),
     window: svg('<rect x="3" y="4" width="14" height="12" rx="2"/><path d="M3 7.5h14"/>'),
@@ -154,14 +153,6 @@ input::selection { background: color-mix(in srgb, var(--accent) 38%, transparent
   padding: 3px 8px; border-radius: 6px; background: color-mix(in srgb, var(--accent) 12%, transparent);
 }
 .scope-pill[hidden] { display: none; }
-.tab-close {
-  all: unset; flex: none; width: 22px; height: 22px; display: none; place-items: center;
-  border-radius: 6px; color: var(--muted); cursor: pointer; opacity: 0.78;
-}
-.row.kind-tab.hover .tab-close, .row.kind-tab.sel .tab-close { display: grid; }
-.tab-close svg { width: 13px; height: 13px; }
-.row.sel .tab-close { color: rgba(255, 255, 255, 0.9); }
-.tab-close:hover { opacity: 1; background: rgba(128, 128, 128, 0.2); }
 .notice {
   flex: none; padding: 6px 14px; border-top: 1px solid var(--line);
   font-size: 12px; color: var(--muted); background: var(--tile);
@@ -232,11 +223,12 @@ input::selection { background: color-mix(in srgb, var(--accent) 38%, transparent
   let local = [];        // history rows + Google row for `typed`
   let remote = [];       // Google suggestions for `typed`
   let sel = 0;
+  let userMovedSel = false;
   let seq = 0;
   let allowFill = true;  // no autofill right after you delete
   let lastFocus = null;
   let maxRows = MAX_ROWS;
-  let closeTabShortcut = '';
+  let launchShortcut = 'Alt+Space';
 
   const SCOPE_LABELS = { tabs: 'Tabs', bookmarks: 'Bookmarks', history: 'History', closed: 'Closed', actions: 'Actions' };
   function parseScope(raw) {
@@ -346,15 +338,6 @@ input::selection { background: color-mix(in srgb, var(--accent) 38%, transparent
       if (r.kind === 'tab' || r.kind === 'bookmark' || r.kind === 'internal' || r.kind === 'history' || r.kind === 'scope' || r.kind === 'closed' || (r.kind === 'page' && r.removable)) li.append(Object.assign(document.createElement('span'), {
         className: 'badge', textContent: r.kind === 'tab' ? 'Tab' : r.kind === 'bookmark' ? 'Bookmark' : r.kind === 'internal' ? (r.badge || 'Internal') : r.kind === 'scope' ? (r.badge || 'Scope') : r.kind === 'closed' ? 'Closed' : 'History'
       }));
-      if (r.kind === 'tab') {
-        const closeBtn = document.createElement('button');
-        closeBtn.type = 'button';
-        closeBtn.className = 'tab-close';
-        closeBtn.setAttribute('aria-label', 'Close tab');
-        closeBtn.title = closeTabShortcut ? `Close tab (${closeTabShortcut})` : 'Close tab';
-        closeBtn.innerHTML = ICON.close;
-        li.append(closeBtn);
-      }
       frag.append(li);
     });
     list.replaceChildren(frag);
@@ -438,45 +421,34 @@ input::selection { background: color-mix(in srgb, var(--accent) 38%, transparent
   // Complete the top row inline, selected, so typing on replaces it and Backspace removes it.
   function autofill() {
     const top = rows[0];
-    if (!allowFill || sel !== 0 || !top?.complete || input.value !== typed) return;
+    if (!allowFill || !typed || sel !== 0 || !top?.complete || input.value !== typed) return;
     if (input.selectionStart !== typed.length || input.selectionEnd !== typed.length) return;
     if (!top.complete.toLowerCase().startsWith(typed.toLowerCase())) return;
     input.value = typed + top.complete.slice(typed.length);
     input.setSelectionRange(typed.length, input.value.length, 'backward');
   }
 
-  // Show the selected row's text in the field, like Google does as you move through suggestions.
-  function fillField() {
-    const r = rows[sel];
-    if (!r) return;
-    if (typed.trim().startsWith('@') || r.kind === 'scope') {
+  // Keep the input strictly equal to what the user typed (with optional inline autofill at sel === 0).
+  // Never copy selected tab, bookmark, or history URLs into the input.
+  function syncInputToTyped() {
+    if (input.value !== typed) {
       input.value = typed;
-      input.setSelectionRange(input.value.length, input.value.length);
-      return;
+      input.setSelectionRange(typed.length, typed.length);
     }
-    if (r.kind === 'tab') {
-      input.value = '';
-      input.setSelectionRange(0, 0);
-      return;
-    }
-    if (sel === 0 && r.complete && rowsFor === typed) {
-      input.value = typed + r.complete.slice(typed.length);
-      input.setSelectionRange(typed.length, input.value.length, 'backward');
-      return;
-    }
-    input.value = r.fill ?? typed;
-    input.setSelectionRange(input.value.length, input.value.length);
+    if (sel === 0 && typed) autofill();
   }
 
   function move(d) {
     if (!rows.length) return;
+    userMovedSel = true;
     sel = (sel + d + rows.length) % rows.length;
     markSelected();
-    fillField();
+    syncInputToTyped();
   }
 
   function onInput(e) {
     typed = input.value;
+    userMovedSel = false;
     allowFill = !(e.inputType || '').startsWith('delete') && !e.isComposing;
     update();
   }
@@ -489,7 +461,8 @@ input::selection { background: color-mix(in srgb, var(--accent) 38%, transparent
     return 'new';
   }
 
-  function go(e, row) {
+  function go(e, row, fromClick = false) {
+    if (!typed.trim() && !userMovedSel && !fromClick) return;
     if (row && rowsFor === typed && !e.altKey) {
       if (row.kind === 'scope') {
         typed = `@${row.scope} `;
@@ -703,17 +676,6 @@ input::selection { background: color-mix(in srgb, var(--accent) 38%, transparent
 
   // ---------- Keyboard ----------
 
-  async function closeSelectedTab(row, at) {
-    if (!row || row.kind !== 'tab' || row.tabId == null) return;
-    const res = await send({ type: 'close-tab-result', targetTabId: row.tabId });
-    if (!isOpen) return;
-    if (res?.ok) {
-      await update(at);
-    } else if (res?.message) {
-      showNotice(res.message);
-    }
-  }
-
   function matchesShortcut(e, combo) {
     if (!combo) return false;
     const parts = combo.split('+');
@@ -737,6 +699,17 @@ input::selection { background: color-mix(in srgb, var(--accent) 38%, transparent
   // Registered on the window before the page's own listeners (argon loads as the page starts), so pages with
   // single-key shortcuts (YouTube, GitHub, Gmail) never see what you type into the palette.
   function onKey(e) {
+    if (e.type === 'keydown' && !e.repeat && !e.isComposing && e.isTrusted && launchShortcut && matchesShortcut(e, launchShortcut)) {
+      const now = performance.now();
+      if (now - lastToggle > 250 && (isOpen || document.hasFocus())) {
+        e.preventDefault();
+        e.stopImmediatePropagation();
+        selfOpened = now;
+        lastToggle = now;
+        toggle();
+        return;
+      }
+    }
     watchShortcut(e);
     if (!isOpen) return;
     // Esc always closes (or exits active @ scope first), even if the page managed to pull focus away from the palette.
@@ -765,13 +738,6 @@ input::selection { background: color-mix(in srgb, var(--accent) 38%, transparent
 
   function handleKey(e) {
     if (e.isComposing) return;
-    if (!e.repeat && closeTabShortcut && rows[sel]?.kind === 'tab' && matchesShortcut(e, closeTabShortcut)) {
-      console.debug('[argon:diag] handleKey', { branch: 'close-tab-shortcut', key: e.key, code: e.code, targetTabId: rows[sel].tabId });
-      e.preventDefault();
-      e.stopPropagation();
-      e.stopImmediatePropagation();
-      return closeSelectedTab(rows[sel], sel);
-    }
     const k = e.key;
     if (k === 'Escape') {
       const inScope = Boolean(parseScope(typed));
@@ -820,11 +786,7 @@ input::selection { background: color-mix(in srgb, var(--accent) 38%, transparent
     const li = e.target.closest?.('.row');
     const i = li ? [...list.children].indexOf(li) : -1;
     if (i < 0) return;
-    if (e.target.closest?.('.tab-close')) {
-      e.preventDefault();
-      return closeSelectedTab(rows[i], i);
-    }
-    go(e, rows[i]);
+    go(e, rows[i], true);
   });
   backdrop?.addEventListener('mousedown', (e) => { e.preventDefault(); close(false); });
   // Scrolling over the backdrop shouldn't scroll the page underneath.
@@ -875,6 +837,7 @@ input::selection { background: color-mix(in srgb, var(--accent) 38%, transparent
     rows = [];
     rowsFor = null;
     sel = 0;
+    userMovedSel = false;
     hoverIdx = -1;
     list.replaceChildren();
     focusInput();
@@ -981,7 +944,7 @@ input::selection { background: color-mix(in srgb, var(--accent) 38%, transparent
     maxRows = Number.isFinite(n) ? Math.min(12, Math.max(5, Math.round(n))) : MAX_ROWS;
     root.style.setProperty('--rows', String(maxRows));
     if (isPopup) document.documentElement.style.setProperty('--rows', String(maxRows));
-    closeTabShortcut = typeof s.closeTabShortcut === 'string' ? s.closeTabShortcut : '';
+    launchShortcut = typeof s.launchShortcut === 'string' && s.launchShortcut ? s.launchShortcut : 'Alt+Space';
   }
 
   // Which shortcut to watch for (argon's background keeps it in storage).

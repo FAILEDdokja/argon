@@ -6,6 +6,7 @@ importScripts('registry.js');
 const PALETTE_FILE = 'src/palette.js';
 const POPUP_FILE = 'src/popup.html';
 const FALLBACK_PAGE = 'src/palette.html';
+const NEWTAB_PAGE = 'src/newtab.html';
 const BANGS_URL = 'https://services.helium.imput.net/bangs.json'; // the same list Helium's address bar uses
 const BANGS_MAX_AGE = 3 * 24 * 3600e3;
 const DAY = 24 * 3600e3;
@@ -14,6 +15,8 @@ const isBlank = (url = '') =>
   /^(chrome|edge|brave|helium):\/\/(newtab|new-tab-page)\b/.test(url) || url === 'about:blank' || url === '';
 const isInternalUrl = (url = '') => /^(about|chrome|edge|brave|helium):/i.test(url);
 const isFallbackPage = (url = '') => url.startsWith(chrome.runtime.getURL(FALLBACK_PAGE));
+const isPopupPage = (url = '') => url.startsWith(chrome.runtime.getURL(POPUP_FILE));
+const isNewTabPage = (url = '') => url.startsWith(chrome.runtime.getURL(NEWTAB_PAGE));
 const isOwnExtensionPage = (url = '') => url.startsWith(chrome.runtime.getURL(''));
 
 function isRestrictedUrl(url = '') {
@@ -43,7 +46,17 @@ const DEFAULT_SETTINGS = {
   showCalculator: true,
   inlineAutofill: true,
   contextMenus: true,
-  closeTabShortcut: ''
+  launchShortcut: 'Alt+Space',
+  newTabMode: 'blurred-black',
+  newTabColor: '#0b0d12',
+  newTabGradientStart: '#0f172a',
+  newTabGradientEnd: '#1e1b4b',
+  newTabGradientAngle: 135,
+  newTabImageSource: 'preset',
+  newTabBlur: 18,
+  newTabDarkness: 45,
+  newTabOpacity: 92,
+  newTabImageUpdatedAt: 0
 };
 
 const SEARCH_ENGINES = {
@@ -60,7 +73,16 @@ let settingsLoaded = null;
 
 const MOD_ORDER = ['Ctrl', 'Alt', 'Shift', 'Meta'];
 const MOD_ALIASES = { ctrl: 'Ctrl', control: 'Ctrl', alt: 'Alt', option: 'Alt', shift: 'Shift', meta: 'Meta', cmd: 'Meta', command: 'Meta' };
-const RESERVED_SHORTCUTS = new Set(['Alt+Space', 'Ctrl+W', 'Meta+W', 'Shift+Delete']);
+const RESERVED_SHORTCUTS = new Set([
+  'Ctrl+W', 'Meta+W', 'Ctrl+T', 'Meta+T', 'Ctrl+N', 'Meta+N',
+  'Ctrl+Shift+T', 'Meta+Shift+T', 'Ctrl+Q', 'Meta+Q',
+  'Ctrl+R', 'Meta+R', 'Ctrl+L', 'Meta+L', 'Alt+F4', 'Shift+Delete'
+]);
+const DISALLOWED_KEYS = new Set([
+  'Enter', 'Tab', 'Escape', 'Backspace', 'Delete',
+  'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight',
+  'Home', 'End', 'Insert', 'PageUp', 'PageDown'
+]);
 
 function normalizeShortcut(raw) {
   if (typeof raw !== 'string') return '';
@@ -75,11 +97,24 @@ function normalizeShortcut(raw) {
     else return '';
   }
   if (!mods.size || (!mods.has('Ctrl') && !mods.has('Alt') && !mods.has('Meta'))) return '';
-  const normKey = key.length === 1 ? key.toUpperCase() : key;
-  if (!normKey || ['Enter', 'Tab', 'Escape', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(normKey)) return '';
+  const lower = key.toLowerCase();
+  const normKey = key.length === 1 ? (key === ' ' ? 'Space' : key === ',' ? 'Comma' : key === '.' ? 'Period' : key.toUpperCase())
+    : lower === 'space' ? 'Space'
+    : lower === 'comma' ? 'Comma'
+    : lower === 'period' ? 'Period'
+    : /^f([1-9]|1[0-2])$/i.test(key) ? key.toUpperCase()
+    : key;
+  if (!normKey || DISALLOWED_KEYS.has(normKey)) return '';
   const combo = [...MOD_ORDER.filter((m) => mods.has(m)), normKey].join('+');
   return RESERVED_SHORTCUTS.has(combo) ? '' : combo;
 }
+
+const NEWTAB_MODES = new Set(['blurred-black', 'solid', 'image', 'gradient']);
+const sanitizeHex = (v, fallback) => (typeof v === 'string' && /^#[0-9a-f]{6}$/i.test(v.trim()) ? v.trim().toLowerCase() : fallback);
+const clampNum = (v, min, max, fallback) => {
+  const n = Number(v);
+  return Number.isFinite(n) ? Math.min(max, Math.max(min, Math.round(n))) : fallback;
+};
 
 function sanitizeSettings(raw) {
   const s = { ...DEFAULT_SETTINGS, ...(raw && typeof raw === 'object' ? raw : {}) };
@@ -89,7 +124,17 @@ function sanitizeSettings(raw) {
   for (const k of ['backdropBlur', 'showTabs', 'showBookmarks', 'showHistory', 'showSuggest', 'showCalculator', 'inlineAutofill', 'contextMenus']) {
     s[k] = Boolean(s[k]);
   }
-  s.closeTabShortcut = normalizeShortcut(s.closeTabShortcut);
+  s.launchShortcut = normalizeShortcut(s.launchShortcut) || DEFAULT_SETTINGS.launchShortcut;
+  if (!NEWTAB_MODES.has(s.newTabMode)) s.newTabMode = DEFAULT_SETTINGS.newTabMode;
+  s.newTabColor = sanitizeHex(s.newTabColor, DEFAULT_SETTINGS.newTabColor);
+  s.newTabGradientStart = sanitizeHex(s.newTabGradientStart, DEFAULT_SETTINGS.newTabGradientStart);
+  s.newTabGradientEnd = sanitizeHex(s.newTabGradientEnd, DEFAULT_SETTINGS.newTabGradientEnd);
+  s.newTabGradientAngle = clampNum(s.newTabGradientAngle, 0, 360, DEFAULT_SETTINGS.newTabGradientAngle);
+  s.newTabImageSource = s.newTabImageSource === 'custom' ? 'custom' : 'preset';
+  s.newTabBlur = clampNum(s.newTabBlur, 0, 40, DEFAULT_SETTINGS.newTabBlur);
+  s.newTabDarkness = clampNum(s.newTabDarkness, 0, 90, DEFAULT_SETTINGS.newTabDarkness);
+  s.newTabOpacity = clampNum(s.newTabOpacity, 10, 100, DEFAULT_SETTINGS.newTabOpacity);
+  s.newTabImageUpdatedAt = Math.max(0, Number(s.newTabImageUpdatedAt) || 0);
   return s;
 }
 
@@ -143,17 +188,6 @@ async function onShortcut(cmd, tab) {
   saveShortcut();
 }
 
-// Ctrl+W (once you bind it to argon): closing the last tab of your last window would quit Helium, so the browser's
-// normal New Tab page takes its place. Every other tab closes as usual.
-async function closeTab(tab) {
-  if (!tab) return;
-  // Ctrl+W never closes a window: its last page turns into the browser's normal new tab, and that tab stays.
-  const [tabs, win] = await Promise.all([chrome.tabs.query({ windowId: tab.windowId }), chrome.windows.get(tab.windowId)]);
-  if (tabs.length > 1 || win.type !== 'normal') return chrome.tabs.remove(tab.id);
-  if (isBlank(tab.pendingUrl || tab.url)) return;
-  await chrome.tabs.create({ windowId: tab.windowId, url: 'chrome://newtab/' });
-  await chrome.tabs.remove(tab.id);
-}
 chrome.action.onClicked.addListener((tab) => toggle(tab, { fromAction: true }));
 chrome.action?.setPopup?.({ popup: '' }).catch?.(() => {});
 
@@ -231,6 +265,32 @@ async function activateFallback(tab) {
   await openFallbackPage(tab);
 }
 
+function isRegularBrowsingTab(t, excludeTabId = null) {
+  if (!t || t.id === excludeTabId) return false;
+  const url = t.pendingUrl || t.url || '';
+  if (!url) return false;
+  if (isBlank(url) || isNewTabPage(url) || isFallbackPage(url) || isPopupPage(url)) return false;
+  return true;
+}
+
+async function handleNewTabInit(tab) {
+  if (!tab || tab.id == null) return { mode: 'empty' };
+  const winTabs = await chrome.tabs.query({ windowId: tab.windowId }).catch(() => []);
+  const regularTabs = winTabs.filter((t) => isRegularBrowsingTab(t, tab.id));
+  if (regularTabs.length === 0) {
+    return { mode: 'empty', tabId: tab.id };
+  }
+  const opener = tab.openerTabId != null ? regularTabs.find((t) => t.id === tab.openerTabId) : null;
+  const target = opener || [...regularTabs].sort((a, b) => (b.lastAccessed || 0) - (a.lastAccessed || 0))[0];
+  await chrome.tabs.update(target.id, { active: true }).catch(() => {});
+  await chrome.tabs.remove(tab.id).catch(() => {});
+  const openedPopup = await openPopup(target);
+  if (!openedPopup) {
+    await toggle(target, { fromAction: true });
+  }
+  return { mode: 'redirected', targetTabId: target.id };
+}
+
 let toggling = false;
 async function toggle(tab, { fromAction = false } = {}) {
   if (toggling) {
@@ -250,7 +310,7 @@ async function toggle(tab, { fromAction = false } = {}) {
       const reply = await chrome.tabs.sendMessage(tab.id, { type: 'toggle' }, { frameId: 0 }).catch(() => null);
       console.debug('[argon:diag] toggle.own_extension', { tabId: tab.id, url, reply });
       if (reply === 'ok') { warm(); return; }
-      if (isFallbackPage(url)) return;
+      if (isFallbackPage(url) || isNewTabPage(url)) return;
       await activateFallback(tab);
       return;
     }
@@ -298,8 +358,9 @@ chrome.runtime.onMessage.addListener((msg, sender, reply) => {
   else if (msg.type === 'open') run = msg.row ? openRow(msg.row, msg.mode, tabId) : open(msg.url, msg.mode, tabId);
   else if (msg.type === 'go') run = query(msg.q, tabId).then((rows) => rows[0] && openRow(rows[0], msg.mode, tabId));
   else if (msg.type === 'remove') run = remove(msg.row);
-  else if (msg.type === 'close-tab-result') run = closeTabResult(msg.targetTabId);
   else if (msg.type === 'ping') run = Promise.resolve(warm()).then(() => true);
+  else if (msg.type === 'toggle-palette-for-tab') run = sender.tab ? toggle(sender.tab) : Promise.resolve(false);
+  else if (msg.type === 'newtab-init') run = handleNewTabInit(sender.tab);
   else if (msg.type === 'shortcuts') run = chrome.tabs.create({ url: 'chrome://extensions/shortcuts' });
   else if (msg.type === 'get-settings') run = loadSettings();
   else if (msg.type === 'save-settings') {
@@ -326,7 +387,7 @@ async function openRow(row, mode, tabId) {
     if (!row.sessionId || !chrome.sessions?.restore) return { error: 'Cannot restore closed tab' };
     await chrome.sessions.restore(row.sessionId);
     const origin = tabId != null ? await chrome.tabs.get(tabId).catch(() => null) : null;
-    if (origin && (isBlank(origin.url) || isFallbackPage(origin.url))) chrome.tabs.remove(origin.id).catch(() => {});
+    if (origin && (isBlank(origin.url) || isNewTabPage(origin.url) || isFallbackPage(origin.url))) chrome.tabs.remove(origin.id).catch(() => {});
     return;
   }
   if (row.kind !== 'tab') return open(row.url, mode, tabId);
@@ -335,7 +396,7 @@ async function openRow(row, mode, tabId) {
   await chrome.tabs.update(target.id, { active: true });
   await chrome.windows.update(target.windowId, { focused: true });
   const origin = tabId != null ? await chrome.tabs.get(tabId).catch(() => null) : null;
-  if (origin && origin.id !== target.id && (isBlank(origin.url) || isFallbackPage(origin.url))) chrome.tabs.remove(origin.id).catch(() => {});
+  if (origin && origin.id !== target.id && (isBlank(origin.url) || isNewTabPage(origin.url) || isFallbackPage(origin.url))) chrome.tabs.remove(origin.id).catch(() => {});
 }
 
 // mode: 'new' (default: a new tab next to this one, like Ctrl+T would have), 'here' (this tab),
@@ -344,7 +405,7 @@ async function open(url, mode = 'new', tabId) {
   if (!url) return;
   try {
     const origin = tabId != null ? await chrome.tabs.get(tabId).catch(() => null) : null;
-    if (origin && (mode === 'here' || isBlank(origin.url) || (mode === 'new' && isFallbackPage(origin.url)))) {
+    if (origin && (mode === 'here' || isBlank(origin.url) || (mode === 'new' && (isFallbackPage(origin.url) || isNewTabPage(origin.url))))) {
       await chrome.tabs.update(origin.id, { url, active: true });
       return;
     }
@@ -384,14 +445,11 @@ const COMMANDS = [
   { id: 'duplicate', icon: 'duplicate', tab: true, title: 'Duplicate Tab', words: 'duplicate clone copy' },
   { id: 'mute', icon: 'sound', tab: true, title: (t) => (t.mutedInfo?.muted ? 'Unmute Tab' : 'Mute Tab'), words: 'mute unmute sound audio silence' },
   { id: 'reload', icon: 'reload', tab: true, title: 'Reload Tab', words: 'reload refresh' },
-  { id: 'close', icon: 'close', tab: true, title: 'Close Tab', words: 'close' },
   { id: 'copy', icon: 'copy', tab: true, page: true, title: 'Copy Link', words: 'copy link url address share' },
   { id: 'copy-md', icon: 'copy', tab: true, page: true, title: 'Copy as Markdown Link', words: 'copy markdown link md' },
   { id: 'pip', icon: 'pip', tab: true, page: true, title: 'Picture-in-Picture', words: 'picture in pip video float' },
   { id: 'move', icon: 'window', tab: true, title: 'Move Tab to New Window', words: 'move detach new window' },
   { id: 'reopen', icon: 'restore', title: 'Reopen Closed Tab', words: 'reopen restore undo closed' },
-  { id: 'close-others', icon: 'close', tab: true, title: 'Close Other Tabs', words: 'close other tabs' },
-  { id: 'close-right', icon: 'close', tab: true, title: 'Close Tabs to the Right', words: 'close tabs right' },
   { id: 'unload', icon: 'sleep', title: 'Unload Other Tabs', words: 'unload sleep discard memory free other tabs' },
   { id: 'zoom-in', icon: 'zoom', tab: true, title: 'Zoom In', words: 'zoom in bigger larger' },
   { id: 'zoom-out', icon: 'zoom', tab: true, title: 'Zoom Out', words: 'zoom out smaller' },
@@ -443,7 +501,6 @@ async function runCommand(id, tabId) {
   const t = tabId != null ? await chrome.tabs.get(tabId).catch(() => null) : null;
   const cmd = COMMANDS.find((c) => c.id === id);
   if (!cmd || (cmd.tab && !t)) return;
-  const others = async (filter) => (await chrome.tabs.query({ windowId: t.windowId })).filter((x) => x.id !== t.id && !x.pinned && filter(x));
   const zoom = async (f) => chrome.tabs.setZoom(t.id, f(await chrome.tabs.getZoom(t.id)));
   const steps = [0.25, 0.33, 0.5, 0.67, 0.75, 0.8, 0.9, 1, 1.1, 1.25, 1.5, 1.75, 2, 2.5, 3, 4, 5];
   switch (id) {
@@ -451,11 +508,8 @@ async function runCommand(id, tabId) {
     case 'duplicate': return chrome.tabs.duplicate(t.id);
     case 'mute': return chrome.tabs.update(t.id, { muted: !t.mutedInfo?.muted });
     case 'reload': return chrome.tabs.reload(t.id);
-    case 'close': return closeTab(t);
     case 'move': return chrome.windows.create({ tabId: t.id });
     case 'reopen': return chrome.sessions.restore();
-    case 'close-others': return chrome.tabs.remove((await others(() => true)).map((x) => x.id));
-    case 'close-right': return chrome.tabs.remove((await others((x) => x.index > t.index)).map((x) => x.id));
     case 'unload': {
       // Every tab you're not looking at, except ones playing sound, gives its memory back until you return.
       const tabs = await chrome.tabs.query({ active: false, discarded: false, audible: false });
@@ -747,11 +801,13 @@ function matchInternalPages(terms, phrase, entries) {
 // Open tabs, kept until a tab opens, closes, changes or is switched to.
 let tabsCache = null;
 for (const ev of [chrome.tabs.onCreated, chrome.tabs.onRemoved, chrome.tabs.onUpdated, chrome.tabs.onActivated,
-  chrome.tabs.onReplaced, chrome.tabs.onAttached, chrome.tabs.onDetached]) ev.addListener(() => { tabsCache = null; });
+  chrome.tabs.onReplaced, chrome.tabs.onAttached, chrome.tabs.onDetached, chrome.tabs.onMoved]) {
+  ev?.addListener(() => { tabsCache = null; });
+}
 
 function tabEntry(t) {
   const url = t.pendingUrl || t.url || '';
-  if (isFallbackPage(url) || /^(chrome|moz)-extension:/i.test(url)) return null;
+  if (isFallbackPage(url) || isPopupPage(url) || isNewTabPage(url)) return null;
   if (!url && !t.title) return null;
   const internal = !/^(https?|file):/i.test(url);
   let host = '';
@@ -795,24 +851,6 @@ async function bookmarks() {
   });
   visit(tree);
   return out;
-}
-
-async function closeTabResult(targetTabId) {
-  if (targetTabId == null) return { ok: false, reason: 'missing', message: 'Tab not found' };
-  const target = await chrome.tabs.get(targetTabId).catch(() => null);
-  if (!target) return { ok: false, reason: 'missing', message: 'Tab already closed' };
-  const url = target.pendingUrl || target.url || '';
-  if (isFallbackPage(url)) return { ok: false, reason: 'fallback', message: 'Cannot close Argon fallback tab' };
-  if (target.pinned) return { ok: false, reason: 'pinned', message: 'Pinned tab cannot be closed' };
-  const winTabs = await chrome.tabs.query({ windowId: target.windowId }).catch(() => []);
-  if (winTabs.length <= 1) return { ok: false, reason: 'last-tab', message: 'Cannot close the last tab in this window' };
-  try {
-    await chrome.tabs.remove(target.id);
-    tabsCache = null;
-    return { ok: true };
-  } catch (e) {
-    return { ok: false, reason: 'error', message: String(e?.message || e) };
-  }
 }
 
 const SCOPES = [
@@ -1089,7 +1127,9 @@ async function recent(tabId) {
     rows.push(row);
   };
   for (const t of tabs) {
-    if (t.cl) seen.add('u:' + t.cl);
+    const key = t.cl ? 'u:' + t.cl : 'tab:' + t.tabId;
+    if (seen.has(key)) continue;
+    seen.add(key);
     rows.push(tabRow(t));
   }
   const saved = settings.showBookmarks ? await bookmarks() : [];

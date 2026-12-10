@@ -41,7 +41,7 @@
     { title: 'Downloads Location', desc: 'Default folder and ask-before-saving', url: 'chrome://settings/downloads' },
     { title: 'Languages', desc: 'Display language and spell check', url: 'chrome://settings/languages' },
     { title: 'System & Performance', desc: 'Memory saver, hardware acceleration', url: 'chrome://settings/system' },
-    { title: 'Extension Shortcuts', desc: 'Configure Alt+Space and Ctrl+W', url: 'chrome://extensions/shortcuts' },
+    { title: 'Extension Shortcuts', desc: 'Configure browser-level extension shortcuts', url: 'chrome://extensions/shortcuts' },
     { title: 'Experiments (Flags)', desc: 'Advanced Chromium & Helium flags', url: 'chrome://flags' }
   ];
 
@@ -56,8 +56,33 @@
     showCalculator: true,
     inlineAutofill: true,
     contextMenus: true,
-    closeTabShortcut: ''
+    launchShortcut: 'Alt+Space',
+    newTabMode: 'blurred-black',
+    newTabColor: '#0b0d12',
+    newTabGradientStart: '#0f172a',
+    newTabGradientEnd: '#1e1b4b',
+    newTabGradientAngle: 135,
+    newTabImageSource: 'preset',
+    newTabBlur: 18,
+    newTabDarkness: 45,
+    newTabOpacity: 92,
+    newTabImageUpdatedAt: 0
   };
+
+  const NEWTAB_DEFAULTS = {
+    newTabMode: DEFAULT_SETTINGS.newTabMode,
+    newTabColor: DEFAULT_SETTINGS.newTabColor,
+    newTabGradientStart: DEFAULT_SETTINGS.newTabGradientStart,
+    newTabGradientEnd: DEFAULT_SETTINGS.newTabGradientEnd,
+    newTabGradientAngle: DEFAULT_SETTINGS.newTabGradientAngle,
+    newTabImageSource: DEFAULT_SETTINGS.newTabImageSource,
+    newTabBlur: DEFAULT_SETTINGS.newTabBlur,
+    newTabDarkness: DEFAULT_SETTINGS.newTabDarkness,
+    newTabOpacity: DEFAULT_SETTINGS.newTabOpacity,
+    newTabImageUpdatedAt: 0
+  };
+
+  let shortcutRecording = false;
 
   let activeTab = 'settings';
   let searchQuery = '';
@@ -152,17 +177,15 @@
   async function refreshShortcutPill() {
     const pill = document.getElementById('shortcut-pill');
     try {
+      const s = await send({ type: 'get-settings' });
+      if (s && typeof s === 'object' && !s.error) currentSettings = { ...DEFAULT_SETTINGS, ...s };
+      const configured = currentSettings.launchShortcut || DEFAULT_SETTINGS.launchShortcut;
       const cmds = await chrome.commands.getAll();
-      const open = cmds.find((c) => c.name === 'toggle-palette')?.shortcut || '';
-      if (open) {
-        pill.textContent = `Palette: ${open}`;
-        pill.className = 'shortcut-pill ok';
-      } else {
-        pill.textContent = 'Palette shortcut unset';
-        pill.className = 'shortcut-pill warn';
-      }
+      const globalCmd = cmds.find((c) => c.name === 'toggle-palette')?.shortcut || '';
+      pill.textContent = `Launch: ${configured}${globalCmd && globalCmd !== configured ? ` (Global: ${globalCmd})` : ''}`;
+      pill.className = 'shortcut-pill ok';
     } catch {
-      pill.textContent = 'Shortcuts unavailable';
+      pill.textContent = `Launch: ${currentSettings.launchShortcut || DEFAULT_SETTINGS.launchShortcut}`;
     }
   }
 
@@ -304,128 +327,6 @@
       if (matches(`${title} ${desc}`)) argonRows.push(toggleRow(title, desc, key));
     }
 
-    if (matches('Close Selected Tab Shortcut keyboard keybind disable reset')) {
-      const errorEl = el('p', { class: 'setting-error', hidden: true });
-      const captureBtn = el('button', {
-        class: 'btn shortcut-capture',
-        type: 'button',
-        'aria-label': 'Configure close selected tab shortcut',
-        text: currentSettings.closeTabShortcut || 'Disabled'
-      });
-      const disableBtn = el('button', {
-        class: 'btn-ghost btn-sm',
-        type: 'button',
-        text: 'Disable',
-        disabled: !currentSettings.closeTabShortcut
-      });
-      const resetBtn = el('button', {
-        class: 'btn-ghost btn-sm',
-        type: 'button',
-        text: 'Reset',
-        disabled: currentSettings.closeTabShortcut === DEFAULT_SETTINGS.closeTabShortcut
-      });
-
-      const refreshShortcutUi = () => {
-        captureBtn.classList.remove('recording');
-        captureBtn.textContent = currentSettings.closeTabShortcut || 'Disabled';
-        disableBtn.disabled = !currentSettings.closeTabShortcut;
-        resetBtn.disabled = currentSettings.closeTabShortcut === DEFAULT_SETTINGS.closeTabShortcut;
-      };
-
-      const validateShortcutEvent = async (e) => {
-        if (['Control', 'Alt', 'Shift', 'Meta'].includes(e.key)) return { pending: true };
-        const mods = [];
-        if (e.ctrlKey) mods.push('Ctrl');
-        if (e.altKey) mods.push('Alt');
-        if (e.shiftKey) mods.push('Shift');
-        if (e.metaKey) mods.push('Meta');
-        if (!mods.some((m) => m === 'Ctrl' || m === 'Alt' || m === 'Meta')) {
-          return { error: 'Include Ctrl, Alt, or Meta so typing in the palette is not blocked.' };
-        }
-        const code = e.code || '';
-        const key = code.startsWith('Key') ? code.slice(3)
-          : code.startsWith('Digit') ? code.slice(5)
-          : e.key.length === 1 ? e.key.toUpperCase()
-          : e.key === ' ' ? 'Space'
-          : e.key;
-        if (['Enter', 'Tab', 'Escape', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(key)) {
-          return { error: `${key} is reserved for palette navigation.` };
-        }
-        const combo = [...mods, key].join('+');
-        if (['Alt+Space', 'Ctrl+W', 'Meta+W', 'Shift+Delete'].includes(combo)) {
-          return { error: `${combo} conflicts with a reserved browser or Argon shortcut.` };
-        }
-        try {
-          const cmds = await chrome.commands.getAll();
-          const conflict = cmds.find((c) => c.shortcut && c.shortcut.toLowerCase() === combo.toLowerCase());
-          if (conflict) {
-            return { error: `${combo} conflicts with browser command "${conflict.name}".` };
-          }
-        } catch { /* commands API unavailable */ }
-        return { combo };
-      };
-
-      let recording = false;
-      const stopRecording = () => {
-        if (!recording) return;
-        recording = false;
-        removeEventListener('keydown', onCapture, true);
-        refreshShortcutUi();
-      };
-      const onCapture = async (e) => {
-        if (!recording) return;
-        e.preventDefault();
-        e.stopPropagation();
-        if (e.key === 'Escape' && !e.ctrlKey && !e.altKey && !e.metaKey) {
-          errorEl.hidden = true;
-          stopRecording();
-          return;
-        }
-        const check = await validateShortcutEvent(e);
-        if (check.pending) return;
-        if (check.error) {
-          errorEl.textContent = check.error;
-          errorEl.hidden = false;
-          stopRecording();
-          return;
-        }
-        errorEl.hidden = true;
-        stopRecording();
-        await saveSettings({ closeTabShortcut: check.combo });
-        refreshShortcutUi();
-      };
-
-      captureBtn.addEventListener('click', () => {
-        if (recording) return stopRecording();
-        recording = true;
-        errorEl.hidden = true;
-        captureBtn.classList.add('recording');
-        captureBtn.textContent = 'Press shortcut…';
-        addEventListener('keydown', onCapture, true);
-      });
-      disableBtn.addEventListener('click', async () => {
-        stopRecording();
-        errorEl.hidden = true;
-        await saveSettings({ closeTabShortcut: '' });
-        refreshShortcutUi();
-      });
-      resetBtn.addEventListener('click', async () => {
-        stopRecording();
-        errorEl.hidden = true;
-        await saveSettings({ closeTabShortcut: DEFAULT_SETTINGS.closeTabShortcut });
-        refreshShortcutUi();
-      });
-
-      argonRows.push(el('div', { class: 'setting-row' },
-        el('div', { class: 'setting-info' },
-          el('h3', { text: 'Close Selected Tab Shortcut' }),
-          el('p', { text: 'Closes the highlighted open-tab result in the palette without leaving Argon. Click to record a combination, or disable it.' }),
-          errorEl
-        ),
-        el('div', { class: 'shortcut-control' }, captureBtn, disableBtn, resetBtn)
-      ));
-    }
-
     if (argonRows.length) {
       nodes.push(el('div', { class: 'section-title', text: 'Argon Preferences' }));
       nodes.push(el('div', { class: 'card' }, ...argonRows));
@@ -435,9 +336,307 @@
           type: 'button',
           onclick: async () => {
             await saveSettings({ ...DEFAULT_SETTINGS });
+            if (window.ArgonWallpaperStore) await window.ArgonWallpaperStore.clearWallpaper().catch(() => {});
             renderSettings();
           }
         }, 'Reset Argon defaults')
+      ));
+    }
+
+    // Keyboard Shortcuts Section
+    const shortcutRows = [];
+    if (matches('Keyboard Shortcuts Launch Argon record reset shortcut keybind')) {
+      const errorEl = el('p', { class: 'setting-error', hidden: true });
+      const captureBtn = el('button', {
+        class: 'btn shortcut-capture',
+        type: 'button',
+        'aria-label': 'Record launch Argon shortcut',
+        text: currentSettings.launchShortcut || DEFAULT_SETTINGS.launchShortcut
+      });
+      const resetBtn = el('button', {
+        class: 'btn-ghost btn-sm',
+        type: 'button',
+        text: 'Reset',
+        disabled: (currentSettings.launchShortcut || DEFAULT_SETTINGS.launchShortcut) === DEFAULT_SETTINGS.launchShortcut
+      });
+
+      const refreshLaunchUi = () => {
+        const current = currentSettings.launchShortcut || DEFAULT_SETTINGS.launchShortcut;
+        captureBtn.classList.remove('recording');
+        captureBtn.textContent = current;
+        resetBtn.disabled = current === DEFAULT_SETTINGS.launchShortcut;
+        function matchesCombo(e, combo) {
+    if (!combo) return false;
+    const parts = combo.split('+');
+    const key = parts[parts.length - 1];
+    if (e.ctrlKey !== parts.includes('Ctrl') || e.altKey !== parts.includes('Alt') || e.shiftKey !== parts.includes('Shift') || e.metaKey !== parts.includes('Meta')) return false;
+    const evKey = e.key?.length === 1 ? e.key.toUpperCase() : e.key === ' ' ? 'Space' : e.key;
+    if (evKey === key) return true;
+    const code = e.code || '';
+    const codeKey = code.startsWith('Key') ? code.slice(3) : code.startsWith('Digit') ? code.slice(5) : code;
+    return codeKey === key;
+  }
+
+  document.addEventListener('keydown', (e) => {
+    if (shortcutRecording || e.repeat || e.isComposing) return;
+    const combo = currentSettings.launchShortcut || DEFAULT_SETTINGS.launchShortcut;
+    if (matchesCombo(e, combo)) {
+      e.preventDefault();
+      e.stopPropagation();
+      send({ type: 'toggle-palette-for-tab' });
+    }
+  });
+
+  refreshShortcutPill();
+      };
+
+      const RESERVED_COMBOS = new Set([
+        'Ctrl+W', 'Meta+W', 'Ctrl+T', 'Meta+T', 'Ctrl+N', 'Meta+N',
+        'Ctrl+Shift+T', 'Meta+Shift+T', 'Ctrl+Q', 'Meta+Q',
+        'Ctrl+R', 'Meta+R', 'Ctrl+L', 'Meta+L', 'Alt+F4', 'Shift+Delete'
+      ]);
+      const DISALLOWED_KEYS = new Set([
+        'Enter', 'Tab', 'Escape', 'Backspace', 'Delete',
+        'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight',
+        'Home', 'End', 'Insert', 'PageUp', 'PageDown'
+      ]);
+
+      const validateLaunchShortcut = async (e) => {
+        if (['Control', 'Alt', 'Shift', 'Meta'].includes(e.key)) return { pending: true };
+        const mods = [];
+        if (e.ctrlKey) mods.push('Ctrl');
+        if (e.altKey) mods.push('Alt');
+        if (e.shiftKey) mods.push('Shift');
+        if (e.metaKey) mods.push('Meta');
+        if (!mods.some((m) => m === 'Ctrl' || m === 'Alt' || m === 'Meta')) {
+          return { error: 'Include Ctrl, Alt, or Meta so normal typing is never intercepted.' };
+        }
+        const code = e.code || '';
+        const key = code.startsWith('Key') ? code.slice(3)
+          : code.startsWith('Digit') ? code.slice(5)
+          : code === 'Space' || e.key === ' ' ? 'Space'
+          : code === 'Comma' || e.key === ',' ? 'Comma'
+          : code === 'Period' || e.key === '.' ? 'Period'
+          : /^F([1-9]|1[0-2])$/i.test(e.key) ? e.key.toUpperCase()
+          : e.key.length === 1 ? e.key.toUpperCase()
+          : e.key;
+        if (!key || DISALLOWED_KEYS.has(key)) {
+          return { error: `${key || 'This key'} is reserved for navigation and cannot be used.` };
+        }
+        const combo = [...mods, key].join('+');
+        if (RESERVED_COMBOS.has(combo)) {
+          return { error: `${combo} conflicts with a reserved browser shortcut.` };
+        }
+        try {
+          const cmds = await chrome.commands.getAll();
+          const conflict = cmds.find((c) => c.name !== 'toggle-palette' && c.shortcut && c.shortcut.toLowerCase() === combo.toLowerCase());
+          if (conflict) {
+            return { error: `${combo} conflicts with command "${conflict.name}".` };
+          }
+        } catch { /* commands API unavailable */ }
+        return { combo };
+      };
+
+      const stopRecording = () => {
+        if (!shortcutRecording) return;
+        shortcutRecording = false;
+        removeEventListener('keydown', onCapture, true);
+        refreshLaunchUi();
+      };
+      const onCapture = async (e) => {
+        if (!shortcutRecording) return;
+        e.preventDefault();
+        e.stopPropagation();
+        if (e.key === 'Escape' && !e.ctrlKey && !e.altKey && !e.metaKey) {
+          errorEl.hidden = true;
+          stopRecording();
+          return;
+        }
+        const check = await validateLaunchShortcut(e);
+        if (check.pending) return;
+        if (check.error) {
+          errorEl.textContent = check.error;
+          errorEl.hidden = false;
+          stopRecording();
+          return;
+        }
+        errorEl.hidden = true;
+        stopRecording();
+        await saveSettings({ launchShortcut: check.combo });
+        refreshLaunchUi();
+      };
+
+      captureBtn.addEventListener('click', () => {
+        if (shortcutRecording) return stopRecording();
+        shortcutRecording = true;
+        errorEl.hidden = true;
+        captureBtn.classList.add('recording');
+        captureBtn.textContent = 'Press shortcut…';
+        addEventListener('keydown', onCapture, true);
+      });
+      resetBtn.addEventListener('click', async () => {
+        stopRecording();
+        errorEl.hidden = true;
+        await saveSettings({ launchShortcut: DEFAULT_SETTINGS.launchShortcut });
+        refreshLaunchUi();
+      });
+
+      shortcutRows.push(el('div', { class: 'setting-row' },
+        el('div', { class: 'setting-info' },
+          el('h3', { text: 'Launch Argon' }),
+          el('p', { text: 'Shortcut to open or toggle Argon across all websites and Argon pages immediately without reinstalling.' }),
+          errorEl
+        ),
+        el('div', { class: 'shortcut-control' }, captureBtn, resetBtn)
+      ));
+
+      let globalShortcutText = 'Checking…';
+      try {
+        const cmds = await chrome.commands.getAll();
+        const g = cmds.find((c) => c.name === 'toggle-palette')?.shortcut;
+        globalShortcutText = g ? `Currently: ${g}` : 'Not set in browser';
+      } catch { globalShortcutText = 'Unavailable'; }
+
+      shortcutRows.push(el('div', { class: 'setting-row' },
+        el('div', { class: 'setting-info' },
+          el('h3', { text: 'Browser Global Shortcut' }),
+          el('p', { text: `${globalShortcutText}. Chromium MV3 restricts extensions from modifying chrome://extensions/shortcuts programmatically; use this page to customize the global shortcut on restricted chrome:// pages or the address bar.` })
+        ),
+        el('button', { class: 'btn btn-sm', type: 'button', onclick: () => openTab('chrome://extensions/shortcuts') }, 'Open Browser Shortcuts')
+      ));
+    }
+
+    if (shortcutRows.length) {
+      nodes.push(el('div', { class: 'section-title', text: 'Keyboard Shortcuts' }));
+      nodes.push(el('div', { class: 'card' }, ...shortcutRows));
+    }
+
+    // New Tab Appearance Section
+    const newTabRows = [];
+    if (matches('New Tab Appearance background mode blurred black solid color wallpaper image gradient blur darkness opacity reset')) {
+      const modeSel = el('select', { class: 'select', 'aria-label': 'Background Mode' },
+        el('option', { value: 'blurred-black', text: 'Blurred Black (Default)' }),
+        el('option', { value: 'solid', text: 'Solid Color' }),
+        el('option', { value: 'image', text: 'Custom Image / Wallpaper' }),
+        el('option', { value: 'gradient', text: 'Gradient' })
+      );
+      modeSel.value = currentSettings.newTabMode || DEFAULT_SETTINGS.newTabMode;
+      modeSel.addEventListener('change', async () => {
+        await saveSettings({ newTabMode: modeSel.value });
+        renderSettings();
+      });
+      newTabRows.push(el('div', { class: 'setting-row' },
+        el('div', { class: 'setting-info' },
+          el('h3', { text: 'Background Mode' }),
+          el('p', { text: 'Applies only to the empty-browser New Tab page. Never affects the floating popup palette.' })
+        ),
+        modeSel
+      ));
+
+      const mode = currentSettings.newTabMode || DEFAULT_SETTINGS.newTabMode;
+      if (mode === 'solid') {
+        const colorInput = el('input', { type: 'color', class: 'color-input', value: currentSettings.newTabColor || DEFAULT_SETTINGS.newTabColor, 'aria-label': 'Background Color' });
+        colorInput.addEventListener('change', () => saveSettings({ newTabColor: colorInput.value }));
+        newTabRows.push(el('div', { class: 'setting-row' },
+          el('div', { class: 'setting-info' }, el('h3', { text: 'Background Color' }), el('p', { text: 'Choose a solid color for the New Tab canvas.' })),
+          el('div', { class: 'color-control' }, colorInput)
+        ));
+      } else if (mode === 'gradient') {
+        const startInput = el('input', { type: 'color', class: 'color-input', value: currentSettings.newTabGradientStart || DEFAULT_SETTINGS.newTabGradientStart, 'aria-label': 'Gradient Start Color' });
+        const endInput = el('input', { type: 'color', class: 'color-input', value: currentSettings.newTabGradientEnd || DEFAULT_SETTINGS.newTabGradientEnd, 'aria-label': 'Gradient End Color' });
+        startInput.addEventListener('change', () => saveSettings({ newTabGradientStart: startInput.value }));
+        endInput.addEventListener('change', () => saveSettings({ newTabGradientEnd: endInput.value }));
+        newTabRows.push(el('div', { class: 'setting-row' },
+          el('div', { class: 'setting-info' }, el('h3', { text: 'Gradient Colors' }), el('p', { text: 'Start and end colors for the background gradient.' })),
+          el('div', { class: 'color-control' }, startInput, endInput)
+        ));
+
+        const angleVal = el('span', { class: 'range-value', text: `${currentSettings.newTabGradientAngle ?? 135}°` });
+        const angleInput = el('input', { type: 'range', min: 0, max: 360, step: 5, value: currentSettings.newTabGradientAngle ?? 135, 'aria-label': 'Gradient Angle' });
+        angleInput.addEventListener('input', () => { angleVal.textContent = `${angleInput.value}°`; });
+        angleInput.addEventListener('change', () => saveSettings({ newTabGradientAngle: Number(angleInput.value) }));
+        newTabRows.push(el('div', { class: 'setting-row' },
+          el('div', { class: 'setting-info' }, el('h3', { text: 'Gradient Angle' }), el('p', { text: 'Direction of the linear gradient.' })),
+          el('div', { class: 'range-control' }, angleInput, angleVal)
+        ));
+      } else if (mode === 'image') {
+        const wpErr = el('p', { class: 'setting-error', hidden: true });
+        const fileInput = el('input', { type: 'file', accept: 'image/*', hidden: true });
+        const sourceSel = el('select', { class: 'select', 'aria-label': 'Wallpaper Source' },
+          el('option', { value: 'preset', text: 'Argon Default Wallpaper' }),
+          el('option', { value: 'custom', text: 'Custom Uploaded Image' })
+        );
+        sourceSel.value = currentSettings.newTabImageSource || 'preset';
+        sourceSel.addEventListener('change', () => saveSettings({ newTabImageSource: sourceSel.value }));
+
+        const uploadBtn = el('button', { class: 'btn btn-sm', type: 'button', onclick: () => fileInput.click() }, 'Upload Image');
+        fileInput.addEventListener('change', async () => {
+          const file = fileInput.files?.[0];
+          fileInput.value = '';
+          if (!file) return;
+          if (!file.type.startsWith('image/')) {
+            wpErr.textContent = 'Please select a valid image file.';
+            wpErr.hidden = false;
+            return;
+          }
+          if (file.size > 15 * 1024 * 1024) {
+            wpErr.textContent = 'Image must be smaller than 15 MB.';
+            wpErr.hidden = false;
+            return;
+          }
+          wpErr.hidden = true;
+          try {
+            if (window.ArgonWallpaperStore) {
+              await window.ArgonWallpaperStore.saveWallpaper(file);
+            }
+            await saveSettings({ newTabImageSource: 'custom', newTabImageUpdatedAt: Date.now() });
+            sourceSel.value = 'custom';
+          } catch (err) {
+            wpErr.textContent = `Could not store wallpaper: ${err?.message || err}`;
+            wpErr.hidden = false;
+          }
+        });
+
+        newTabRows.push(el('div', { class: 'setting-row' },
+          el('div', { class: 'setting-info' },
+            el('h3', { text: 'Wallpaper' }),
+            el('p', { text: 'Uploaded images are stored in IndexedDB so local settings stay fast and within quota.' }),
+            wpErr
+          ),
+          el('div', { class: 'shortcut-control' }, sourceSel, uploadBtn, fileInput)
+        ));
+      }
+
+      const rangeRow = (title, desc, key, min, max, unit) => {
+        const val = currentSettings[key] ?? DEFAULT_SETTINGS[key];
+        const valEl = el('span', { class: 'range-value', text: `${val}${unit}` });
+        const input = el('input', { type: 'range', min, max, step: 1, value: val, 'aria-label': title });
+        input.addEventListener('input', () => { valEl.textContent = `${input.value}${unit}`; });
+        input.addEventListener('change', () => saveSettings({ [key]: Number(input.value) }));
+        return el('div', { class: 'setting-row' },
+          el('div', { class: 'setting-info' }, el('h3', { text: title }), el('p', { text: desc })),
+          el('div', { class: 'range-control' }, input, valEl)
+        );
+      };
+
+      newTabRows.push(rangeRow('Blur Intensity', 'Softness of the background blur on the New Tab page.', 'newTabBlur', 0, 40, 'px'));
+      newTabRows.push(rangeRow('Darkness Overlay', 'Darkens the background to keep the floating search bar prominent.', 'newTabDarkness', 0, 90, '%'));
+      newTabRows.push(rangeRow('Background Opacity', 'Opacity of the background layer.', 'newTabOpacity', 10, 100, '%'));
+    }
+
+    if (newTabRows.length) {
+      nodes.push(el('div', { class: 'section-title', text: 'New Tab Appearance' }));
+      nodes.push(el('div', { class: 'card' }, ...newTabRows));
+      nodes.push(el('div', { style: 'margin-top: 10px; display: flex; justify-content: flex-end;' },
+        el('button', {
+          class: 'btn-ghost btn-sm',
+          type: 'button',
+          onclick: async () => {
+            if (window.ArgonWallpaperStore) await window.ArgonWallpaperStore.clearWallpaper().catch(() => {});
+            await saveSettings({ ...NEWTAB_DEFAULTS });
+            renderSettings();
+          }
+        }, 'Reset appearance')
       ));
     }
 
@@ -1286,6 +1485,28 @@
   chrome.storage.onChanged.addListener((changes, area) => {
     if (area === 'local' && (changes[ArgonRegistry.STORAGE_KEY] || changes[ArgonRegistry.CATEGORIES_KEY])) {
       if (activeTab === 'internal' && modalBackdrop.hidden) renderInternal();
+    }
+  });
+
+  function matchesCombo(e, combo) {
+    if (!combo) return false;
+    const parts = combo.split('+');
+    const key = parts[parts.length - 1];
+    if (e.ctrlKey !== parts.includes('Ctrl') || e.altKey !== parts.includes('Alt') || e.shiftKey !== parts.includes('Shift') || e.metaKey !== parts.includes('Meta')) return false;
+    const evKey = e.key?.length === 1 ? e.key.toUpperCase() : e.key === ' ' ? 'Space' : e.key;
+    if (evKey === key) return true;
+    const code = e.code || '';
+    const codeKey = code.startsWith('Key') ? code.slice(3) : code.startsWith('Digit') ? code.slice(5) : code;
+    return codeKey === key;
+  }
+
+  document.addEventListener('keydown', (e) => {
+    if (shortcutRecording || e.repeat || e.isComposing) return;
+    const combo = currentSettings.launchShortcut || DEFAULT_SETTINGS.launchShortcut;
+    if (matchesCombo(e, combo)) {
+      e.preventDefault();
+      e.stopPropagation();
+      send({ type: 'toggle-palette-for-tab' });
     }
   });
 

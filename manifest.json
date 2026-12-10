@@ -16,6 +16,9 @@
     "page": "src/manager.html#settings",
     "open_in_tab": true
   },
+  "chrome_url_overrides": {
+    "newtab": "src/newtab.html"
+  },
   "background": {
     "service_worker": "src/background.js"
   },

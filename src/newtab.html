@@ -2,31 +2,462 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
 <title>New Tab</title>
+<link rel="icon" href="../icons/icon32.png">
 <style>
-  @font-face { font-family: Geist; src: url(assets/geist.woff2) format('woff2'); font-weight: 400 600; font-display: block; }
-  html, body { margin: 0; height: 100%; overflow: hidden; }
-  /* The gradient from argon's README, rendered once with ShaderGradient: a picture, so new tabs cost nothing. */
-  html { background: #0b1450 url(assets/newtab.jpg) center / cover no-repeat; color-scheme: dark; }
-  body {
-    display: grid; place-items: center; color: #fff; user-select: none; cursor: default;
-    font: 450 28px/1 Geist, system-ui, -apple-system, "Segoe UI Variable Text", "Segoe UI", sans-serif;
-    letter-spacing: -0.02em; -webkit-font-smoothing: antialiased;
+  @font-face {
+    font-family: Geist;
+    src: url(assets/geist.woff2) format('woff2');
+    font-weight: 400 600;
+    font-display: block;
   }
-  .rest { display: flex; align-items: center; gap: 12px; margin: 0; text-shadow: 0 4px 30px rgba(10, 20, 80, 0.35); }
-  .rest:empty { visibility: hidden; }
-  kbd {
-    font: 500 20px/1 Geist, system-ui, sans-serif; padding: 10px 14px; border-radius: 11px;
-    background: rgba(255, 255, 255, 0.16); border: 1px solid rgba(255, 255, 255, 0.35);
-    backdrop-filter: blur(12px); -webkit-backdrop-filter: blur(12px);
-    box-shadow: 0 2px 0 rgba(255, 255, 255, 0.12) inset, 0 8px 24px rgba(10, 20, 80, 0.25);
+
+  :root {
+    --nt-blur: 18px;
+    --nt-darkness: 0.45;
+    --nt-opacity: 0.92;
+    --nt-bg: #07080c;
+    --nt-bg-image: none;
+    --accent: #3b82f6;
   }
-  kbd + kbd { margin-left: -4px; }
+
+  *, *::before, *::after { box-sizing: border-box; }
+
+  html, body {
+    margin: 0;
+    padding: 0;
+    width: 100%;
+    height: 100%;
+    overflow: hidden;
+    background: #07080c;
+    color: #f4f4f5;
+    color-scheme: dark;
+    font: 400 15px/1.45 Geist, system-ui, -apple-system, "Segoe UI Variable Text", "Segoe UI", sans-serif;
+    -webkit-font-smoothing: antialiased;
+  }
+
+  .bg-stage {
+    position: fixed;
+    inset: 0;
+    overflow: hidden;
+    pointer-events: none;
+    z-index: 0;
+  }
+
+  .bg-layer {
+    position: absolute;
+    inset: -48px;
+    background-color: var(--nt-bg);
+    background-image: var(--nt-bg-image);
+    background-position: center;
+    background-size: cover;
+    background-repeat: no-repeat;
+    filter: blur(var(--nt-blur));
+    opacity: var(--nt-opacity);
+    transition: opacity 0.25s ease, filter 0.25s ease, background-color 0.25s ease;
+  }
+
+  .bg-ambient {
+    position: absolute;
+    inset: 0;
+    background:
+      radial-gradient(60% 50% at 50% 32%, rgba(59, 130, 246, 0.14), transparent 70%),
+      radial-gradient(45% 45% at 22% 78%, rgba(99, 102, 241, 0.08), transparent 70%),
+      radial-gradient(40% 40% at 80% 72%, rgba(14, 165, 233, 0.07), transparent 70%);
+    opacity: 0;
+    transition: opacity 0.25s ease;
+  }
+
+  body[data-bg-mode="blurred-black"] .bg-ambient {
+    opacity: 1;
+  }
+
+  .bg-overlay {
+    position: absolute;
+    inset: 0;
+    background: rgba(0, 0, 0, var(--nt-darkness));
+    backdrop-filter: blur(var(--nt-blur));
+    -webkit-backdrop-filter: blur(var(--nt-blur));
+    transition: background 0.25s ease;
+  }
+
+  .app {
+    position: relative;
+    z-index: 1;
+    width: 100%;
+    height: 100%;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: flex-start;
+    padding: min(30vh, 240px) 24px 24px;
+    opacity: 0;
+    transition: opacity 0.18s ease;
+  }
+
+  .app.ready {
+    opacity: 1;
+  }
+
+  .app[hidden] {
+    display: none;
+  }
+
+  .center-wrap {
+    width: min(440px, calc(100vw - 48px));
+    display: flex;
+    flex-direction: column;
+    align-items: stretch;
+    transition: width 0.24s cubic-bezier(0.22, 1, 0.36, 1);
+  }
+
+  .center-wrap.expanded {
+    width: min(740px, calc(100vw - 48px));
+  }
+
+  .search-card {
+    background: rgba(20, 21, 26, 0.7);
+    border: 1px solid rgba(255, 255, 255, 0.13);
+    border-radius: 26px;
+    box-shadow:
+      0 20px 52px rgba(0, 0, 0, 0.52),
+      0 1px 0 rgba(255, 255, 255, 0.08) inset;
+    backdrop-filter: blur(28px) saturate(1.5);
+    -webkit-backdrop-filter: blur(28px) saturate(1.5);
+    overflow: hidden;
+    transition:
+      border-color 0.22s ease,
+      border-radius 0.24s cubic-bezier(0.22, 1, 0.36, 1),
+      box-shadow 0.24s ease,
+      background 0.22s ease;
+  }
+
+  .search-card.expanded {
+    background: rgba(22, 23, 29, 0.88);
+    border-color: rgba(255, 255, 255, 0.22);
+    border-radius: 18px;
+    box-shadow:
+      0 32px 88px rgba(0, 0, 0, 0.72),
+      0 1px 0 rgba(255, 255, 255, 0.12) inset;
+  }
+
+  .field-wrap {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    padding: 15px 18px;
+  }
+
+  .field-icon {
+    flex: none;
+    width: 18px;
+    height: 18px;
+    color: rgba(255, 255, 255, 0.52);
+    display: grid;
+    place-items: center;
+  }
+
+  .field-icon svg {
+    width: 18px;
+    height: 18px;
+  }
+
+  .scope-pill {
+    flex: none;
+    font-size: 11px;
+    font-weight: 600;
+    color: #93c5fd;
+    padding: 3px 8px;
+    border-radius: 6px;
+    background: rgba(59, 130, 246, 0.18);
+    border: 1px solid rgba(59, 130, 246, 0.3);
+  }
+
+  .scope-pill[hidden] {
+    display: none;
+  }
+
+  .input {
+    flex: 1;
+    min-width: 0;
+    border: 0;
+    outline: 0;
+    background: transparent;
+    color: #f4f4f5;
+    font: 400 16px/1.4 Geist, system-ui, sans-serif;
+    letter-spacing: -0.01em;
+    caret-color: var(--accent);
+  }
+
+  .input::placeholder {
+    color: rgba(255, 255, 255, 0.38);
+  }
+
+  .results-wrap {
+    display: grid;
+    grid-template-rows: 0fr;
+    opacity: 0;
+    transition: grid-template-rows 0.24s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.18s ease;
+  }
+
+  .search-card.expanded .results-wrap {
+    grid-template-rows: 1fr;
+    opacity: 1;
+  }
+
+  .results-inner {
+    overflow: hidden;
+  }
+
+  .results {
+    list-style: none;
+    margin: 0;
+    padding: 6px;
+    border-top: 1px solid rgba(255, 255, 255, 0.1);
+    max-height: min(360px, 46vh);
+    overflow-y: auto;
+  }
+
+  .results:empty {
+    display: none;
+  }
+
+  .empty-state {
+    padding: 16px 18px;
+    border-top: 1px solid rgba(255, 255, 255, 0.1);
+    font-size: 13px;
+    color: rgba(255, 255, 255, 0.48);
+    text-align: center;
+  }
+
+  .empty-state[hidden] {
+    display: none;
+  }
+
+  .hint-bar {
+    transition: opacity 0.18s ease;
+  }
+
+  .center-wrap.expanded .hint-bar {
+    opacity: 0;
+    pointer-events: none;
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .app, .center-wrap, .search-card, .results-wrap, .hint-bar, .bg-layer, .bg-ambient, .bg-overlay, .corner-btn {
+      transition: none !important;
+      animation: none !important;
+    }
+  }
+
+  .row {
+    display: flex;
+    align-items: center;
+    gap: 11px;
+    padding: 8px 11px;
+    border-radius: 10px;
+    cursor: pointer;
+    user-select: none;
+  }
+
+  .row.hover {
+    background: rgba(255, 255, 255, 0.06);
+  }
+
+  .row.sel {
+    background: rgba(59, 130, 246, 0.85);
+    color: #fff;
+  }
+
+  .row-ico {
+    flex: none;
+    width: 24px;
+    height: 24px;
+    border-radius: 7px;
+    background: rgba(255, 255, 255, 0.08);
+    display: grid;
+    place-items: center;
+    color: rgba(255, 255, 255, 0.72);
+    overflow: hidden;
+  }
+
+  .row.sel .row-ico {
+    background: rgba(255, 255, 255, 0.2);
+    color: #fff;
+  }
+
+  .row-ico img {
+    width: 16px;
+    height: 16px;
+    border-radius: 3px;
+  }
+
+  .row-ico svg {
+    width: 15px;
+    height: 15px;
+  }
+
+  .row-text {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    align-items: baseline;
+    gap: 8px;
+  }
+
+  .row-title {
+    flex: 0 1 auto;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-size: 14px;
+    font-weight: 450;
+  }
+
+  .row-sub {
+    flex: 1 999 auto;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-size: 12px;
+    color: rgba(255, 255, 255, 0.45);
+  }
+
+  .row.sel .row-sub {
+    color: rgba(255, 255, 255, 0.78);
+  }
+
+  .row-badge {
+    flex: none;
+    font-size: 11px;
+    font-weight: 500;
+    color: rgba(255, 255, 255, 0.58);
+    padding: 2px 7px;
+    border-radius: 6px;
+    background: rgba(255, 255, 255, 0.08);
+  }
+
+  .row.sel .row-badge {
+    display: none;
+  }
+
+  .row-action {
+    flex: none;
+    display: none;
+    align-items: center;
+    gap: 5px;
+    font-size: 12px;
+    color: rgba(255, 255, 255, 0.9);
+  }
+
+  .row.sel .row-action {
+    display: flex;
+  }
+
+  .hint-bar {
+    margin-top: 14px;
+    text-align: center;
+    font-size: 12px;
+    color: rgba(255, 255, 255, 0.4);
+    letter-spacing: 0.01em;
+    user-select: none;
+  }
+
+  .hint-bar kbd {
+    font: 500 11px/1 Geist, system-ui, sans-serif;
+    padding: 2px 6px;
+    border-radius: 5px;
+    background: rgba(255, 255, 255, 0.08);
+    border: 1px solid rgba(255, 255, 255, 0.12);
+    color: rgba(255, 255, 255, 0.65);
+  }
+
+  .corner-actions {
+    position: fixed;
+    right: 20px;
+    bottom: 20px;
+    z-index: 2;
+    display: flex;
+    gap: 8px;
+  }
+
+  .corner-btn {
+    all: unset;
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 7px 12px;
+    border-radius: 10px;
+    font-size: 12px;
+    font-weight: 500;
+    color: rgba(255, 255, 255, 0.65);
+    background: rgba(20, 21, 26, 0.55);
+    border: 1px solid rgba(255, 255, 255, 0.1);
+    backdrop-filter: blur(16px);
+    -webkit-backdrop-filter: blur(16px);
+    cursor: pointer;
+    transition: color 0.15s ease, background 0.15s ease, border-color 0.15s ease;
+  }
+
+  .corner-btn:hover {
+    color: #fff;
+    background: rgba(30, 32, 40, 0.78);
+    border-color: rgba(255, 255, 255, 0.2);
+  }
+
+  .corner-btn svg {
+    width: 14px;
+    height: 14px;
+  }
 </style>
 </head>
-<body>
-<p class="rest" id="rest"></p>
-<script src="newtab.js"></script>
-<script src="palette.js"></script>
+<body data-bg-mode="blurred-black">
+  <div class="bg-stage" aria-hidden="true">
+    <div class="bg-layer" id="bg-layer"></div>
+    <div class="bg-ambient"></div>
+    <div class="bg-overlay" id="bg-overlay"></div>
+  </div>
+
+  <main class="app" id="app" hidden>
+    <div class="center-wrap">
+      <div class="search-card">
+        <div class="field-wrap">
+          <span class="field-icon" aria-hidden="true">
+            <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round">
+              <circle cx="8.75" cy="8.75" r="5.25"/>
+              <path d="m12.75 12.75 3.75 3.75"/>
+            </svg>
+          </span>
+          <span class="scope-pill" id="scope-pill" hidden></span>
+          <input class="input" id="search-input" type="text" placeholder="Search the web, tabs, history, or type a URL…" autocomplete="off" spellcheck="false" aria-label="Search or enter address" aria-expanded="false" aria-controls="results">
+        </div>
+        <div class="results-wrap" id="results-wrap">
+          <div class="results-inner">
+            <ul class="results" id="results" role="listbox"></ul>
+            <div class="empty-state" id="empty-state" hidden>Type to search tabs, history, bookmarks, !bangs, @scopes, or &gt;commands</div>
+          </div>
+        </div>
+      </div>
+      <div class="hint-bar">
+        Type <kbd>!bang</kbd> to search sites · <kbd>@</kbd> for scopes · <kbd>&gt;</kbd> for commands
+      </div>
+    </div>
+
+    <div class="corner-actions">
+      <button class="corner-btn" id="btn-customize" type="button" title="Customize New Tab & Argon Settings">
+        <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round">
+          <circle cx="10" cy="10" r="2.5"/>
+          <path d="M10 3v2M10 15v2M3 10h2M15 10h2M5.05 5.05l1.4 1.4M13.55 13.55l1.4 1.4M5.05 14.95l1.4-1.4M13.55 6.45l1.4-1.4"/>
+        </svg>
+        <span>Customize</span>
+      </button>
+    </div>
+  </main>
+
+  <script src="wallpaper-store.js"></script>
+  <script src="newtab.js"></script>
 </body>
 </html>

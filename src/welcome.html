@@ -61,16 +61,14 @@
   </header>
 
   <section class="card">
-    <h2>Set Alt+Space (and optional Ctrl+W)</h2>
-    <p>Argon leaves Ctrl+T to Helium's normal New Tab page. Check the shortcut in Chromium's extension settings:</p>
+    <h2>Set Launch Shortcut</h2>
+    <p>Argon opens with <kbd>Alt</kbd> <kbd>Space</kbd> by default. You can customize it in Argon Browser Hub, or configure the browser-level global shortcut in Chromium's extension settings:</p>
     <ol>
-      <li>Open the shortcuts page with the button below.</li>
+      <li>Open the shortcuts page with the button below (or customize in Argon Hub).</li>
       <li>Find <b>argon</b> → “Toggle the floating palette”, click the pencil and press <kbd>Alt</kbd> <kbd>Space</kbd>.</li>
-      <li>Optional: “Close tab, but never a pinned or last one” → <kbd>Ctrl</kbd> <kbd>W</kbd>. Pinned tabs stay put, and closing your last tab opens Helium's normal New Tab page.</li>
     </ol>
     <p class="note">On Linux, the desktop may reserve Alt+Space for the window menu or moving a window. If the shortcut is unavailable or intercepted, choose another free shortcut here (for example Ctrl+Shift+Space).</p>
     <div class="status" id="status"><span class="dot"></span><span id="status-text">Checking…</span></div>
-    <div class="status" id="status-w"><span class="dot"></span><span id="status-w-text">Checking…</span></div>
     <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:16px;">
       <button id="shortcuts" type="button" style="margin-top:0;">Open shortcuts page</button>
       <button id="hub" type="button" style="margin-top:0;background:var(--key);color:var(--text);">Open Argon Hub</button>
@@ -87,7 +85,7 @@
       <tr><td><kbd>Alt</kbd> <kbd>Enter</kbd></td><td>Search Google for exactly what you typed</td></tr>
       <tr><td><kbd>→</kbd></td><td>Accept the autofill</td></tr>
       <tr><td><kbd>Esc</kbd></td><td>Close</td></tr>
-      <tr><td><kbd>&gt;</kbd></td><td>Commands: pin, mute, copy link, close other tabs, picture-in-picture…</td></tr>
+      <tr><td><kbd>&gt;</kbd></td><td>Commands: pin, mute, copy link, picture-in-picture…</td></tr>
       <tr><td><kbd>Shift</kbd> <kbd>Delete</kbd></td><td>Forget the selected past search or page</td></tr>
       <tr><td><kbd>!yt</kbd> cats · cats <kbd>!w</kbd></td><td>Helium's !bangs, all 13,000 of them</td></tr>
     </table>
