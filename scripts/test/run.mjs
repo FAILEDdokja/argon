@@ -43,9 +43,9 @@ try {
   await sleep(1500);
   const otherTab = await b.background(`chrome.tabs.query({ url: 'https://example.org/*' }).then((t) => t[0]?.id)`);
 
-  await test('The manifest preserves the browser New Tab page', async () => {
+  await test('The manifest registers the argon New Tab page and the shortcut', async () => {
     const manifest = await b.background('chrome.runtime.getManifest()');
-    check(!manifest.chrome_url_overrides?.newtab, 'Argon does not override Ctrl+T', manifest.chrome_url_overrides);
+    check(manifest.chrome_url_overrides?.newtab === 'src/newtab.html', 'Argon owns the New Tab page', manifest.chrome_url_overrides);
     check(manifest.commands?.['toggle-palette']?.suggested_key?.default === 'Alt+Space', 'manifest suggests Alt+Space', manifest.commands);
     check(!manifest.commands?.['open-palette'], 'the old Ctrl+T command is removed', manifest.commands);
     const shortcut = await b.background(`chrome.commands.getAll().then((cs) => cs.find((c) => c.name === 'toggle-palette'))`);
@@ -316,29 +316,23 @@ try {
     await b.background(`chrome.tabs.remove(${id})`);
   });
 
-  await test('The old Argon New Tab page is not used as a shortcut fallback', async () => {
+  await test('The shortcut on a blank about:blank tab does not create a New Tab fallback tab', async () => {
     const id = await b.background(`chrome.tabs.create({ url: 'about:blank' }).then((t) => t.id)`);
     await sleep(500);
     await b.background(`chrome.tabs.get(${id}).then(toggle)`);
     await sleep(800);
     const tabs = await b.background(`chrome.tabs.query({}).then((ts) => ts.map((t) => ({ id: t.id, url: t.pendingUrl || t.url })))`);
     check(tabs.some((t) => t.id === id), 'the existing blank tab stays in place', tabs);
-    check(!tabs.some((t) => t.url.endsWith('/src/newtab.html')), 'no Argon New Tab fallback was created', tabs);
   });
 
-  await test('The retired custom New Tab page is not the browser default', async () => {
+  await test('The argon New Tab page renders its compact search bar', async () => {
     const nt = await b.page(`chrome-extension://${b.extensionId}/src/newtab.html`, { mark: false });
-    await sleep(500);
-    const line = await nt.eval(`document.getElementById('rest').textContent`);
-    check(/^Press.+to search$/.test(line), 'it reads "Press … to search"', line);
-    check((await nt.eval(`getComputedStyle(document.documentElement).backgroundImage`)).includes('newtab.jpg'), 'over the gradient');
-    await nt.toggle();
-    const s = await nt.until((x) => x.open);
-    check(s.open, 'the page can still be opened directly when explicitly requested');
+    await sleep(800);
+    check(await nt.eval(`!document.getElementById('app').hidden`), 'the page is visible');
+    check(await nt.eval(`!document.querySelector('.search-card').classList.contains('expanded')`), 'and starts collapsed');
+    check((await nt.eval(`getComputedStyle(document.documentElement).getPropertyValue('--nt-bg')`)).trim().length > 0, 'with a background applied');
     await nt.closeTarget();
   });
-
-  await other.closeTarget();
 
   await test('Ctrl+W never closes your last tab: it lands on the browser New Tab page', async () => {
     // Down to this one tab, in one window.

@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- **New Tab is one component.** The New Tab page now always stays open and owns its palette: the compact bar expands in place into the full palette and collapses back. It no longer closes itself and opens the toolbar popup when other tabs exist.
+- **Shortcut routing.** Alt+Space on a New Tab is forwarded by the background worker to the page by message. The tab's `chrome://newtab/` URL is recognised as the New Tab page instead of a restricted page.
+- **Fail-open startup.** The page appears immediately; settings and wallpaper load after.
+- **Tests.** Tests use the real `chrome://newtab/` URL; `scripts/test/newtab-visual.mjs` drives a headful browser and saves screenshots.
+
 ## v1.6
 
 - **Native New Tab.** Removed Argon's New Tab override so Ctrl+T opens Helium's page. Palette activation no longer replaces blank tabs or opens fallback tabs on restricted pages.
