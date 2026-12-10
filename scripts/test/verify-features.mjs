@@ -152,13 +152,23 @@ try {
       b2.close();
     }
 
-    // Case B: Window with existing regular browsing tab (p)
+    // Case B: the real browser New Tab URL, with other tabs open. It must stay, not redirect or pop anything up.
     const beforeCount = await b.background(`chrome.tabs.query({}).then(t => t.length)`);
-    await b.background(`chrome.tabs.create({ url: '${extBase}/src/newtab.html', openerTabId: ${await p.tabId()} })`);
-    await sleep(800);
-    const afterTabs = await b.background(`chrome.tabs.query({}).then(t => t.map(x => x.pendingUrl || x.url))`);
-    check(afterTabs.length === beforeCount, 'transient newtab.html is closed when regular tabs exist (no extra tab left)', [beforeCount, afterTabs]);
-    check(!afterTabs.some((u) => u.endsWith('/src/newtab.html')), 'no newtab.html remains open', afterTabs);
+    const created = await b.background(`chrome.tabs.create({ url: 'chrome://newtab/', openerTabId: ${await p.tabId()} }).then(t => ({ id: t.id, url: t.pendingUrl || t.url }))`);
+    check(created.url === 'chrome://newtab/', 'a native New Tab URL is opened (it resolves to the override)', created);
+    await sleep(1200);
+    const afterTabs = await b.background(`chrome.tabs.query({}).then(t => t.map(x => ({ id: x.id, url: x.pendingUrl || x.url })))`);
+    check(afterTabs.length === beforeCount + 1, 'the New Tab is still open next to the other tabs', [beforeCount, afterTabs]);
+    check(afterTabs.some((t) => t.id === created.id), 'the very tab that was opened is the one that stayed', afterTabs);
+    const { targetInfos } = await b.c.send('Target.getTargets');
+    const ntTarget = targetInfos.find((t) => t.type === 'page' && (t.url.endsWith('/src/newtab.html') || t.url === 'chrome://newtab/'));
+    check(!!ntTarget, 'a New Tab page target is present', targetInfos.map((t) => t.url));
+    if (ntTarget) {
+      const { sessionId: ntS } = await b.c.send('Target.attachToTarget', { targetId: ntTarget.targetId, flatten: true });
+      const loadedHref = (await b.c.send('Runtime.evaluate', { expression: 'location.href', returnByValue: true }, ntS)).result.value;
+      check(loadedHref.endsWith('/src/newtab.html'), 'argon New Tab page is what actually loaded', loadedHref);
+    }
+    await b.background(`chrome.tabs.remove(${created.id})`);
   });
 
   await test('5. New Tab background customization & popup isolation', async () => {
@@ -253,14 +263,16 @@ try {
         index = null; indexing = null; await warm();
       })()`);
       await sleep(600);
-      const ntWin = await b3.background(`chrome.windows.create({ url: '${extBase3}/src/newtab.html' }).then(w => w.id)`);
+      const ntWin = await b3.background(`chrome.windows.create({ url: 'chrome://newtab/' }).then(w => w.id)`);
       await sleep(800);
       const ntTabId = await b3.background(`chrome.tabs.query({ windowId: ${ntWin} }).then(ts => ts[0]?.id)`);
 
       // Attach CDP to the New Tab page target
       const { targetInfos } = await b3.c.send('Target.getTargets');
-      const ntTarget = targetInfos.find((t) => t.url.endsWith('/src/newtab.html'));
+      const ntTarget = targetInfos.find((t) => t.type === 'page' && (t.url.endsWith('/src/newtab.html') || t.url === 'chrome://newtab/'));
       const { sessionId: ntSess } = await b3.c.send('Target.attachToTarget', { targetId: ntTarget.targetId, flatten: true });
+      await b3.c.send('Target.activateTarget', { targetId: ntTarget.targetId });
+      await sleep(200);
       const ntEval = async (expr) => (await b3.c.send('Runtime.evaluate', { expression: expr, returnByValue: true, awaitPromise: true }, ntSess)).result.value;
 
       const beforeRect = await ntEval(`document.querySelector('.search-card').getBoundingClientRect().toJSON()`);

@@ -18,6 +18,9 @@ const isFallbackPage = (url = '') => url.startsWith(chrome.runtime.getURL(FALLBA
 const isPopupPage = (url = '') => url.startsWith(chrome.runtime.getURL(POPUP_FILE));
 const isNewTabPage = (url = '') => url.startsWith(chrome.runtime.getURL(NEWTAB_PAGE));
 const isOwnExtensionPage = (url = '') => url.startsWith(chrome.runtime.getURL(''));
+// With chrome_url_overrides.newtab, Chromium keeps reporting the tab as chrome://newtab/ (its virtual URL) even though
+// the page that is actually loaded is src/newtab.html. Both mean "the argon New Tab page owns this tab".
+const isNewTabContext = (url = '') => isNewTabPage(url) || /^(chrome|edge|brave|helium):\/\/(newtab|new-tab-page)\b/i.test(url);
 
 function isRestrictedUrl(url = '') {
   if (!url) return true;
@@ -265,30 +268,10 @@ async function activateFallback(tab) {
   await openFallbackPage(tab);
 }
 
-function isRegularBrowsingTab(t, excludeTabId = null) {
-  if (!t || t.id === excludeTabId) return false;
-  const url = t.pendingUrl || t.url || '';
-  if (!url) return false;
-  if (isBlank(url) || isNewTabPage(url) || isFallbackPage(url) || isPopupPage(url)) return false;
-  return true;
-}
-
+// The New Tab page owns its own UI. It is never redirected, closed or replaced by a popup: this only tells the page
+// which tab it lives in. (It used to close the new tab and open the toolbar popup whenever another tab existed.)
 async function handleNewTabInit(tab) {
-  if (!tab || tab.id == null) return { mode: 'empty' };
-  const winTabs = await chrome.tabs.query({ windowId: tab.windowId }).catch(() => []);
-  const regularTabs = winTabs.filter((t) => isRegularBrowsingTab(t, tab.id));
-  if (regularTabs.length === 0) {
-    return { mode: 'empty', tabId: tab.id };
-  }
-  const opener = tab.openerTabId != null ? regularTabs.find((t) => t.id === tab.openerTabId) : null;
-  const target = opener || [...regularTabs].sort((a, b) => (b.lastAccessed || 0) - (a.lastAccessed || 0))[0];
-  await chrome.tabs.update(target.id, { active: true }).catch(() => {});
-  await chrome.tabs.remove(tab.id).catch(() => {});
-  const openedPopup = await openPopup(target);
-  if (!openedPopup) {
-    await toggle(target, { fromAction: true });
-  }
-  return { mode: 'redirected', targetTabId: target.id };
+  return { mode: 'empty', tabId: tab?.id ?? null };
 }
 
 let toggling = false;
@@ -306,6 +289,24 @@ async function toggle(tab, { fromAction = false } = {}) {
     }
 
     const url = tab.pendingUrl || tab.url || '';
+
+    // New Tab: the page owns the palette, we only forward the request. Decided by message, never by URL alone,
+    // because the tab reports chrome://newtab/ and would otherwise look like a page argon cannot draw on.
+    if (isNewTabContext(url)) {
+      let reply = null;
+      for (let attempt = 0; attempt < 3 && reply !== 'ok'; attempt++) {
+        reply = await chrome.tabs.sendMessage(tab.id, { type: 'toggle' }, { frameId: 0 }).catch(() => null);
+        if (reply !== 'ok') await new Promise((r) => setTimeout(r, 120)); // page still starting
+      }
+      console.debug('[argon:diag] toggle.newtab', { tabId: tab.id, url, reply });
+      warm();
+      if (reply === 'ok') return;
+      if (isNewTabPage(url)) return; // our page, just not ready: never pop up over it
+      // A browser New Tab that argon doesn't own (override not active): take the tab over with argon's page.
+      await chrome.tabs.update(tab.id, { url: chrome.runtime.getURL(NEWTAB_PAGE) }).catch(() => {});
+      return;
+    }
+
     if (isOwnExtensionPage(url)) {
       const reply = await chrome.tabs.sendMessage(tab.id, { type: 'toggle' }, { frameId: 0 }).catch(() => null);
       console.debug('[argon:diag] toggle.own_extension', { tabId: tab.id, url, reply });

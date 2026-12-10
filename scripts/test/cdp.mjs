@@ -51,11 +51,11 @@ class Connection {
   }
 }
 
-export async function launch({ gpu = false, args = [] } = {}) {
+export async function launch({ gpu = false, headless = true, args = [] } = {}) {
   const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'argon-test-'));
   const proc = spawn(findBrowser(), [
     // Port 0: the browser picks a free port, so a leftover browser from an earlier run can never answer instead.
-    '--headless=new', '--remote-debugging-port=0', `--user-data-dir=${profile}`,
+    ...(headless ? ['--headless=new'] : []), '--remote-debugging-port=0', `--user-data-dir=${profile}`,
     `--load-extension=${ROOT}`, `--disable-extensions-except=${ROOT}`,
     '--disable-features=DisableLoadExtensionCommandLineSwitch', '--no-first-run', '--no-default-browser-check',
     '--hide-scrollbars', ...(gpu ? ['--enable-gpu', '--use-angle=d3d11', '--ignore-gpu-blocklist'] : []), ...args, 'about:blank'

@@ -424,7 +424,10 @@
         selfOpened = -1e9;
         return void reply('ok');
       }
+      show();
       toggleInlinePalette();
+      window.focus();
+      input.focus({ preventScroll: true });
       reply('ok');
     }
   });
@@ -437,18 +440,42 @@
 
   addEventListener('unload', revokeWallpaperUrl);
 
-  (async () => {
-    const init = await send({ type: 'newtab-init' });
-    if (init?.mode !== 'empty') return;
-    tabId = init.tabId ?? null;
-    const settings = await send({ type: 'get-settings' });
-    await applyAppearance(settings);
-    typed = '';
-    input.value = '';
+  // Focus: Chromium focuses the address bar on New Tab navigations, so the page keeps asking for focus until it
+  // gets it (or the person clicks somewhere / types). A focused page means typing lands in Argon's input.
+  function claimFocus() {
+    let tries = 0;
+    const tick = () => {
+      if (document.activeElement === input && document.hasFocus()) return;
+      window.focus();
+      input.focus({ preventScroll: true });
+      if (++tries < 12) setTimeout(tick, 80);
+    };
+    tick();
+  }
+  addEventListener('focus', () => { if (document.activeElement !== input && !isPaletteOpen) input.focus({ preventScroll: true }); });
+
+  function show() {
+    if (!app.hidden && app.classList.contains('ready')) return;
     app.hidden = false;
     requestAnimationFrame(() => {
       app.classList.add('ready');
-      input.focus({ preventScroll: true });
+      claimFocus();
     });
+  }
+
+  // Fail open: the page always appears. Settings and the tab id arrive when they arrive.
+  (async () => {
+    typed = '';
+    input.value = '';
+    const hydrate = (async () => {
+      const current = await chrome.tabs.getCurrent().catch(() => null);
+      tabId = current?.id ?? null;
+      const init = tabId == null ? await send({ type: 'newtab-init' }) : null;
+      if (tabId == null) tabId = init?.tabId ?? null;
+      await applyAppearance(await send({ type: 'get-settings' }));
+    })().catch(() => {});
+    // Wait briefly so the wallpaper doesn't pop in after the page, but never block on it.
+    await Promise.race([hydrate, new Promise((r) => setTimeout(r, 400))]);
+    show();
   })();
 })();
