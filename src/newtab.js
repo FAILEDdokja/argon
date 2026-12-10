@@ -53,7 +53,7 @@
   let hoverIdx = -1;
   let objectUrl = null;
   let maxRows = 7;
-  let launchShortcut = 'Alt+Space';
+  let launchShortcut = '';
   let selfOpened = -1e9;
   let lastToggle = -1e9;
 
@@ -72,7 +72,6 @@
     const opacity = Number.isFinite(Number(cfg.newTabOpacity)) ? Number(cfg.newTabOpacity) : 92;
     const n = Number(cfg.maxRows);
     maxRows = Number.isFinite(n) ? Math.min(12, Math.max(5, Math.round(n))) : 7;
-    launchShortcut = typeof cfg.launchShortcut === 'string' && cfg.launchShortcut ? cfg.launchShortcut : 'Alt+Space';
 
     document.body.dataset.bgMode = mode;
     const rootStyle = document.documentElement.style;
@@ -433,6 +432,9 @@
   });
 
   chrome.storage.onChanged.addListener((changes, area) => {
+    if (area === 'local' && changes.shortcut) {
+      launchShortcut = typeof changes.shortcut.newValue === 'string' ? changes.shortcut.newValue : '';
+    }
     if (area === 'local' && changes.argonSettings) {
       applyAppearance(changes.argonSettings.newValue);
     }
@@ -473,6 +475,8 @@
       const init = tabId == null ? await send({ type: 'newtab-init' }) : null;
       if (tabId == null) tabId = init?.tabId ?? null;
       await applyAppearance(await send({ type: 'get-settings' }));
+      const cmds = await chrome.commands?.getAll?.().catch(() => []);
+      launchShortcut = cmds?.find((c) => c.name === 'toggle-palette')?.shortcut || '';
     })().catch(() => {});
     // Wait briefly so the wallpaper doesn't pop in after the page, but never block on it.
     await Promise.race([hydrate, new Promise((r) => setTimeout(r, 400))]);

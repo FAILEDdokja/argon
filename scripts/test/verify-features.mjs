@@ -56,51 +56,25 @@ try {
     await sleep(300);
   });
 
-  await test('2. Configurable launch shortcut (default, custom, invalid, reset)', async () => {
-    const def = await b.background(`loadSettings().then(s => s.launchShortcut)`);
-    check(def === 'Alt+Space', 'default launchShortcut is Alt+Space', def);
+  await test('2. Extension shortcuts registered in manifest & absent from Argon settings', async () => {
+    const manifest = await b.background(`chrome.runtime.getManifest()`);
+    check(manifest.commands?.['toggle-palette']?.suggested_key?.default === 'Alt+Space', 'toggle-palette defaults to Alt+Space in manifest', manifest.commands);
+    check(Boolean(manifest.commands?.['cycle-tabs']), 'cycle-tabs command registered in manifest', manifest.commands);
 
-    const invalid = await b.background(`({
-      nav: normalizeShortcut('Alt+Enter'),
-      shiftOnly: normalizeShortcut('Shift+A'),
-      reserved: normalizeShortcut('Ctrl+W'),
-      valid: normalizeShortcut('Alt+K')
-    })`);
-    check(invalid.nav === '', 'rejects navigation key Alt+Enter', invalid);
-    check(invalid.shiftOnly === '', 'rejects Shift-only shortcut', invalid);
-    check(invalid.reserved === '', 'rejects reserved Ctrl+W', invalid);
-    check(invalid.valid === 'Alt+K', 'normalizes valid Alt+K', invalid);
-
-    // Configure via Browser Hub UI
     const hub = await b.page(`${extBase}/src/manager.html#settings`, { mark: false });
     await sleep(500);
-    const hasShortcutsSection = await hub.eval(`document.body.textContent.includes('Keyboard Shortcuts') && document.body.textContent.includes('Launch Argon')`);
-    check(hasShortcutsSection, 'Browser Hub has Keyboard Shortcuts -> Launch Argon section');
+    const hasCustomRecorders = await hub.eval(`!!document.querySelector('.shortcut-capture')`);
+    check(!hasCustomRecorders, 'Argon settings has no custom shortcut recorders', hasCustomRecorders);
+    await hub.closeTarget();
 
-    // Save custom shortcut Alt+K and verify it opens palette on example.com
-    await hub.eval(`document.querySelector('[aria-label="Record launch Argon shortcut"]').click()`);
-    await hub.key('k', { alt: true });
-    await sleep(400);
-    const btnText = await hub.eval(`document.querySelector('[aria-label="Record launch Argon shortcut"]').textContent`);
-    check(btnText === 'Alt+K', 'recorded Alt+K is displayed in Browser Hub', btnText);
-
-    // Reload example.com to verify persistence across page loads
+    // Verify Alt+Space opens palette on web page
+    await b.c.send('Target.activateTarget', { targetId: p.targetId });
     await p.eval(`location.reload()`);
     await sleep(700);
-    await p.key('k', { alt: true });
+    await p.toggle();
     const opened = await p.until((x) => x.open);
-    check(opened.open, 'custom shortcut Alt+K opens palette on web page');
+    check(opened.open, 'Alt+Space opens palette on web page');
     await p.key('Escape');
-
-    // Reset to default in Browser Hub
-    await hub.eval(`
-      const row = [...document.querySelectorAll('.setting-row')].find(r => r.textContent.includes('Launch Argon'));
-      row.querySelector('button:last-child').click();
-    `);
-    await sleep(400);
-    const resetText = await hub.eval(`document.querySelector('[aria-label="Record launch Argon shortcut"]').textContent`);
-    check(resetText === 'Alt+Space', 'Reset restores Alt+Space', resetText);
-    await hub.closeTarget();
   });
 
   await test('3. Open-tab discovery includes websites, Browser Hub, pinned, and other-window tabs', async () => {
@@ -328,8 +302,8 @@ try {
       const collapsedClick = await ntEval(`!document.querySelector('.search-card').classList.contains('expanded')`);
       check(collapsedClick, 'outside click collapses inline palette');
 
-      // Custom shortcut Alt+K on New Tab toggles inline palette
-      await b3.background(`chrome.storage.local.set({ argonSettings: { ...settings, launchShortcut: 'Alt+K' } })`);
+      // Extension shortcut Alt+K on New Tab toggles inline palette
+      await b3.background(`chrome.storage.local.set({ shortcut: 'Alt+K' })`);
       await sleep(200);
       await b3.c.send('Input.dispatchKeyEvent', { type: 'rawKeyDown', key: 'k', code: 'KeyK', windowsVirtualKeyCode: 75, modifiers: 1 }, ntSess);
       await b3.c.send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'k', code: 'KeyK', windowsVirtualKeyCode: 75, modifiers: 1 }, ntSess);

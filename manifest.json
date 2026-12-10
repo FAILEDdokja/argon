@@ -25,7 +25,7 @@
   "content_scripts": [
     {
       "matches": ["<all_urls>"],
-      "js": ["src/palette.js"],
+      "js": ["src/cycler.js", "src/palette.js"],
       "run_at": "document_start",
       "all_frames": false
     }
@@ -44,6 +44,9 @@
         "mac": "Alt+Space"
       },
       "description": "Toggle the floating palette (Alt+Space)"
+    },
+    "cycle-tabs": {
+      "description": "Cycle open tabs (hold-to-switch)"
     }
   },
   "web_accessible_resources": [

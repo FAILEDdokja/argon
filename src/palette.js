@@ -228,7 +228,7 @@ input::selection { background: color-mix(in srgb, var(--accent) 38%, transparent
   let allowFill = true;  // no autofill right after you delete
   let lastFocus = null;
   let maxRows = MAX_ROWS;
-  let launchShortcut = 'Alt+Space';
+  let launchShortcut = '';
 
   const SCOPE_LABELS = { tabs: 'Tabs', bookmarks: 'Bookmarks', history: 'History', closed: 'Closed', actions: 'Actions' };
   function parseScope(raw) {
@@ -944,18 +944,21 @@ input::selection { background: color-mix(in srgb, var(--accent) 38%, transparent
     maxRows = Number.isFinite(n) ? Math.min(12, Math.max(5, Math.round(n))) : MAX_ROWS;
     root.style.setProperty('--rows', String(maxRows));
     if (isPopup) document.documentElement.style.setProperty('--rows', String(maxRows));
-    launchShortcut = typeof s.launchShortcut === 'string' && s.launchShortcut ? s.launchShortcut : 'Alt+Space';
   }
 
   // Which shortcut to watch for (argon's background keeps it in storage).
   function onStorage(changes, area) {
-    if (area === 'local' && changes.shortcut) shortcut = parseShortcut(changes.shortcut.newValue);
+    if (area === 'local' && changes.shortcut) {
+      launchShortcut = typeof changes.shortcut.newValue === 'string' ? changes.shortcut.newValue : '';
+      shortcut = parseShortcut(launchShortcut);
+    }
     if (area === 'local' && changes.argonSettings) applyArgonSettings(changes.argonSettings.newValue);
   }
   try {
     chrome.storage.local.get(['shortcut', 'argonSettings'], (r) => {
       void chrome.runtime.lastError;
-      shortcut = parseShortcut(r?.shortcut);
+      launchShortcut = typeof r?.shortcut === 'string' ? r.shortcut : '';
+      shortcut = parseShortcut(launchShortcut);
       applyArgonSettings(r?.argonSettings);
     });
     chrome.storage.onChanged.addListener(onStorage);

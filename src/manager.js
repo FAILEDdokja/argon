@@ -56,7 +56,6 @@
     showCalculator: true,
     inlineAutofill: true,
     contextMenus: true,
-    launchShortcut: 'Alt+Space',
     newTabMode: 'blurred-black',
     newTabColor: '#0b0d12',
     newTabGradientStart: '#0f172a',
@@ -82,7 +81,7 @@
     newTabImageUpdatedAt: 0
   };
 
-  let shortcutRecording = false;
+  let commandLaunchShortcut = '';
 
   let activeTab = 'settings';
   let searchQuery = '';
@@ -177,15 +176,18 @@
   async function refreshShortcutPill() {
     const pill = document.getElementById('shortcut-pill');
     try {
-      const s = await send({ type: 'get-settings' });
-      if (s && typeof s === 'object' && !s.error) currentSettings = { ...DEFAULT_SETTINGS, ...s };
-      const configured = currentSettings.launchShortcut || DEFAULT_SETTINGS.launchShortcut;
       const cmds = await chrome.commands.getAll();
-      const globalCmd = cmds.find((c) => c.name === 'toggle-palette')?.shortcut || '';
-      pill.textContent = `Launch: ${configured}${globalCmd && globalCmd !== configured ? ` (Global: ${globalCmd})` : ''}`;
-      pill.className = 'shortcut-pill ok';
+      const open = cmds.find((c) => c.name === 'toggle-palette')?.shortcut || '';
+      commandLaunchShortcut = open;
+      if (open) {
+        pill.textContent = `Palette: ${open}`;
+        pill.className = 'shortcut-pill ok';
+      } else {
+        pill.textContent = 'Palette shortcut unset';
+        pill.className = 'shortcut-pill warn';
+      }
     } catch {
-      pill.textContent = `Launch: ${currentSettings.launchShortcut || DEFAULT_SETTINGS.launchShortcut}`;
+      pill.textContent = 'Shortcuts unavailable';
     }
   }
 
@@ -341,174 +343,6 @@
           }
         }, 'Reset Argon defaults')
       ));
-    }
-
-    // Keyboard Shortcuts Section
-    const shortcutRows = [];
-    if (matches('Keyboard Shortcuts Launch Argon record reset shortcut keybind')) {
-      const errorEl = el('p', { class: 'setting-error', hidden: true });
-      const captureBtn = el('button', {
-        class: 'btn shortcut-capture',
-        type: 'button',
-        'aria-label': 'Record launch Argon shortcut',
-        text: currentSettings.launchShortcut || DEFAULT_SETTINGS.launchShortcut
-      });
-      const resetBtn = el('button', {
-        class: 'btn-ghost btn-sm',
-        type: 'button',
-        text: 'Reset',
-        disabled: (currentSettings.launchShortcut || DEFAULT_SETTINGS.launchShortcut) === DEFAULT_SETTINGS.launchShortcut
-      });
-
-      const refreshLaunchUi = () => {
-        const current = currentSettings.launchShortcut || DEFAULT_SETTINGS.launchShortcut;
-        captureBtn.classList.remove('recording');
-        captureBtn.textContent = current;
-        resetBtn.disabled = current === DEFAULT_SETTINGS.launchShortcut;
-        function matchesCombo(e, combo) {
-    if (!combo) return false;
-    const parts = combo.split('+');
-    const key = parts[parts.length - 1];
-    if (e.ctrlKey !== parts.includes('Ctrl') || e.altKey !== parts.includes('Alt') || e.shiftKey !== parts.includes('Shift') || e.metaKey !== parts.includes('Meta')) return false;
-    const evKey = e.key?.length === 1 ? e.key.toUpperCase() : e.key === ' ' ? 'Space' : e.key;
-    if (evKey === key) return true;
-    const code = e.code || '';
-    const codeKey = code.startsWith('Key') ? code.slice(3) : code.startsWith('Digit') ? code.slice(5) : code;
-    return codeKey === key;
-  }
-
-  document.addEventListener('keydown', (e) => {
-    if (shortcutRecording || e.repeat || e.isComposing) return;
-    const combo = currentSettings.launchShortcut || DEFAULT_SETTINGS.launchShortcut;
-    if (matchesCombo(e, combo)) {
-      e.preventDefault();
-      e.stopPropagation();
-      send({ type: 'toggle-palette-for-tab' });
-    }
-  });
-
-  refreshShortcutPill();
-      };
-
-      const RESERVED_COMBOS = new Set([
-        'Ctrl+W', 'Meta+W', 'Ctrl+T', 'Meta+T', 'Ctrl+N', 'Meta+N',
-        'Ctrl+Shift+T', 'Meta+Shift+T', 'Ctrl+Q', 'Meta+Q',
-        'Ctrl+R', 'Meta+R', 'Ctrl+L', 'Meta+L', 'Alt+F4', 'Shift+Delete'
-      ]);
-      const DISALLOWED_KEYS = new Set([
-        'Enter', 'Tab', 'Escape', 'Backspace', 'Delete',
-        'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight',
-        'Home', 'End', 'Insert', 'PageUp', 'PageDown'
-      ]);
-
-      const validateLaunchShortcut = async (e) => {
-        if (['Control', 'Alt', 'Shift', 'Meta'].includes(e.key)) return { pending: true };
-        const mods = [];
-        if (e.ctrlKey) mods.push('Ctrl');
-        if (e.altKey) mods.push('Alt');
-        if (e.shiftKey) mods.push('Shift');
-        if (e.metaKey) mods.push('Meta');
-        if (!mods.some((m) => m === 'Ctrl' || m === 'Alt' || m === 'Meta')) {
-          return { error: 'Include Ctrl, Alt, or Meta so normal typing is never intercepted.' };
-        }
-        const code = e.code || '';
-        const key = code.startsWith('Key') ? code.slice(3)
-          : code.startsWith('Digit') ? code.slice(5)
-          : code === 'Space' || e.key === ' ' ? 'Space'
-          : code === 'Comma' || e.key === ',' ? 'Comma'
-          : code === 'Period' || e.key === '.' ? 'Period'
-          : /^F([1-9]|1[0-2])$/i.test(e.key) ? e.key.toUpperCase()
-          : e.key.length === 1 ? e.key.toUpperCase()
-          : e.key;
-        if (!key || DISALLOWED_KEYS.has(key)) {
-          return { error: `${key || 'This key'} is reserved for navigation and cannot be used.` };
-        }
-        const combo = [...mods, key].join('+');
-        if (RESERVED_COMBOS.has(combo)) {
-          return { error: `${combo} conflicts with a reserved browser shortcut.` };
-        }
-        try {
-          const cmds = await chrome.commands.getAll();
-          const conflict = cmds.find((c) => c.name !== 'toggle-palette' && c.shortcut && c.shortcut.toLowerCase() === combo.toLowerCase());
-          if (conflict) {
-            return { error: `${combo} conflicts with command "${conflict.name}".` };
-          }
-        } catch { /* commands API unavailable */ }
-        return { combo };
-      };
-
-      const stopRecording = () => {
-        if (!shortcutRecording) return;
-        shortcutRecording = false;
-        removeEventListener('keydown', onCapture, true);
-        refreshLaunchUi();
-      };
-      const onCapture = async (e) => {
-        if (!shortcutRecording) return;
-        e.preventDefault();
-        e.stopPropagation();
-        if (e.key === 'Escape' && !e.ctrlKey && !e.altKey && !e.metaKey) {
-          errorEl.hidden = true;
-          stopRecording();
-          return;
-        }
-        const check = await validateLaunchShortcut(e);
-        if (check.pending) return;
-        if (check.error) {
-          errorEl.textContent = check.error;
-          errorEl.hidden = false;
-          stopRecording();
-          return;
-        }
-        errorEl.hidden = true;
-        stopRecording();
-        await saveSettings({ launchShortcut: check.combo });
-        refreshLaunchUi();
-      };
-
-      captureBtn.addEventListener('click', () => {
-        if (shortcutRecording) return stopRecording();
-        shortcutRecording = true;
-        errorEl.hidden = true;
-        captureBtn.classList.add('recording');
-        captureBtn.textContent = 'Press shortcut…';
-        addEventListener('keydown', onCapture, true);
-      });
-      resetBtn.addEventListener('click', async () => {
-        stopRecording();
-        errorEl.hidden = true;
-        await saveSettings({ launchShortcut: DEFAULT_SETTINGS.launchShortcut });
-        refreshLaunchUi();
-      });
-
-      shortcutRows.push(el('div', { class: 'setting-row' },
-        el('div', { class: 'setting-info' },
-          el('h3', { text: 'Launch Argon' }),
-          el('p', { text: 'Shortcut to open or toggle Argon across all websites and Argon pages immediately without reinstalling.' }),
-          errorEl
-        ),
-        el('div', { class: 'shortcut-control' }, captureBtn, resetBtn)
-      ));
-
-      let globalShortcutText = 'Checking…';
-      try {
-        const cmds = await chrome.commands.getAll();
-        const g = cmds.find((c) => c.name === 'toggle-palette')?.shortcut;
-        globalShortcutText = g ? `Currently: ${g}` : 'Not set in browser';
-      } catch { globalShortcutText = 'Unavailable'; }
-
-      shortcutRows.push(el('div', { class: 'setting-row' },
-        el('div', { class: 'setting-info' },
-          el('h3', { text: 'Browser Global Shortcut' }),
-          el('p', { text: `${globalShortcutText}. Chromium MV3 restricts extensions from modifying chrome://extensions/shortcuts programmatically; use this page to customize the global shortcut on restricted chrome:// pages or the address bar.` })
-        ),
-        el('button', { class: 'btn btn-sm', type: 'button', onclick: () => openTab('chrome://extensions/shortcuts') }, 'Open Browser Shortcuts')
-      ));
-    }
-
-    if (shortcutRows.length) {
-      nodes.push(el('div', { class: 'section-title', text: 'Keyboard Shortcuts' }));
-      nodes.push(el('div', { class: 'card' }, ...shortcutRows));
     }
 
     // New Tab Appearance Section
@@ -1501,9 +1335,8 @@
   }
 
   document.addEventListener('keydown', (e) => {
-    if (shortcutRecording || e.repeat || e.isComposing) return;
-    const combo = currentSettings.launchShortcut || DEFAULT_SETTINGS.launchShortcut;
-    if (matchesCombo(e, combo)) {
+    if (e.repeat || e.isComposing) return;
+    if (commandLaunchShortcut && matchesCombo(e, commandLaunchShortcut)) {
       e.preventDefault();
       e.stopPropagation();
       send({ type: 'toggle-palette-for-tab' });

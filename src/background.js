@@ -4,6 +4,7 @@
 importScripts('registry.js');
 
 const PALETTE_FILE = 'src/palette.js';
+const CYCLER_FILE = 'src/cycler.js';
 const POPUP_FILE = 'src/popup.html';
 const FALLBACK_PAGE = 'src/palette.html';
 const NEWTAB_PAGE = 'src/newtab.html';
@@ -49,7 +50,6 @@ const DEFAULT_SETTINGS = {
   showCalculator: true,
   inlineAutofill: true,
   contextMenus: true,
-  launchShortcut: 'Alt+Space',
   newTabMode: 'blurred-black',
   newTabColor: '#0b0d12',
   newTabGradientStart: '#0f172a',
@@ -79,7 +79,8 @@ const MOD_ALIASES = { ctrl: 'Ctrl', control: 'Ctrl', alt: 'Alt', option: 'Alt', 
 const RESERVED_SHORTCUTS = new Set([
   'Ctrl+W', 'Meta+W', 'Ctrl+T', 'Meta+T', 'Ctrl+N', 'Meta+N',
   'Ctrl+Shift+T', 'Meta+Shift+T', 'Ctrl+Q', 'Meta+Q',
-  'Ctrl+R', 'Meta+R', 'Ctrl+L', 'Meta+L', 'Alt+F4', 'Shift+Delete'
+  'Ctrl+R', 'Meta+R', 'Ctrl+L', 'Meta+L', 'Alt+F4', 'Shift+Delete',
+  'Ctrl+Tab', 'Ctrl+Shift+Tab', 'Alt+Tab', 'Meta+Tab'
 ]);
 const DISALLOWED_KEYS = new Set([
   'Enter', 'Tab', 'Escape', 'Backspace', 'Delete',
@@ -127,7 +128,6 @@ function sanitizeSettings(raw) {
   for (const k of ['backdropBlur', 'showTabs', 'showBookmarks', 'showHistory', 'showSuggest', 'showCalculator', 'inlineAutofill', 'contextMenus']) {
     s[k] = Boolean(s[k]);
   }
-  s.launchShortcut = normalizeShortcut(s.launchShortcut) || DEFAULT_SETTINGS.launchShortcut;
   if (!NEWTAB_MODES.has(s.newTabMode)) s.newTabMode = DEFAULT_SETTINGS.newTabMode;
   s.newTabColor = sanitizeHex(s.newTabColor, DEFAULT_SETTINGS.newTabColor);
   s.newTabGradientStart = sanitizeHex(s.newTabGradientStart, DEFAULT_SETTINGS.newTabGradientStart);
@@ -186,9 +186,41 @@ chrome.commands.onCommand.addListener(onShortcut);
 async function onShortcut(cmd, tab) {
   tab ??= (await chrome.tabs.query({ active: true, lastFocusedWindow: true }))[0];
   console.debug('[argon:diag] onShortcut', { cmd, tabId: tab?.id ?? null, url: tab?.pendingUrl || tab?.url || '' });
-  if (cmd !== 'toggle-palette') return;
-  toggle(tab);
+  if (cmd === 'toggle-palette') {
+    toggle(tab);
+    saveShortcut();
+    return;
+  }
+  if (cmd === 'cycle-tabs') {
+    handleCycleTabsCommand(tab);
+  }
+}
+
+async function handleCycleTabsCommand(tab) {
+  if (!tab?.id) return;
+  const url = tab.pendingUrl || tab.url || '';
+  if (isRestrictedUrl(url) && !isOwnExtensionPage(url) && !isNewTabContext(url)) {
+    console.debug('[argon:diag] cycle-tabs.restricted_url_ignored', { tabId: tab.id, url });
+    return;
+  }
+
+  const cmds = await chrome.commands.getAll().catch(() => []);
+  const shortcut = cmds.find((c) => c.name === 'cycle-tabs')?.shortcut || '';
   saveShortcut();
+
+  const reply = await chrome.tabs.sendMessage(tab.id, { type: 'cycler-command', shortcut }, { frameId: 0 }).catch(() => null);
+  console.debug('[argon:diag] cycle-tabs.sendMessage', { tabId: tab.id, url, shortcut, reply });
+  if (reply === 'ok') return;
+
+  if (!isOwnExtensionPage(url) && !isNewTabContext(url)) {
+    try {
+      await chrome.scripting.executeScript({ target: { tabId: tab.id, frameIds: [0] }, files: [CYCLER_FILE] });
+      const reply2 = await chrome.tabs.sendMessage(tab.id, { type: 'cycler-command', shortcut }, { frameId: 0 }).catch(() => null);
+      console.debug('[argon:diag] cycle-tabs.executeScript', { tabId: tab.id, url, reply2 });
+    } catch (err) {
+      console.debug('[argon:diag] cycle-tabs.executeScript_error', { tabId: tab.id, url, error: String(err?.message || err) });
+    }
+  }
 }
 
 chrome.action.onClicked.addListener((tab) => toggle(tab, { fromAction: true }));
@@ -200,13 +232,17 @@ chrome.runtime.onInstalled.addListener(({ reason }) => {
   if (reason === 'install') chrome.tabs.create({ url: chrome.runtime.getURL('src/welcome.html') });
 });
 
-// Pages watch for the configured shortcut where the browser delivers its key release.
+// Pages watch for the configured shortcuts where the browser delivers their key release.
 async function saveShortcut() {
-  const cmd = (await chrome.commands.getAll()).find((c) => c.name === 'toggle-palette');
-  const shortcut = cmd?.shortcut || '';
-  console.debug('[argon:diag] commands.getAll toggle-palette', { shortcut });
-  const { shortcut: saved } = await chrome.storage.local.get('shortcut');
-  if (saved !== shortcut) await chrome.storage.local.set({ shortcut });
+  const cmds = await chrome.commands.getAll().catch(() => []);
+  const shortcut = cmds.find((c) => c.name === 'toggle-palette')?.shortcut || '';
+  const cyclerCommandShortcut = cmds.find((c) => c.name === 'cycle-tabs')?.shortcut || '';
+  console.debug('[argon:diag] commands.getAll', { shortcut, cyclerCommandShortcut });
+  const saved = await chrome.storage.local.get(['shortcut', 'cyclerCommandShortcut']);
+  const patch = {};
+  if (saved.shortcut !== shortcut) patch.shortcut = shortcut;
+  if (saved.cyclerCommandShortcut !== cyclerCommandShortcut) patch.cyclerCommandShortcut = cyclerCommandShortcut;
+  if (Object.keys(patch).length) await chrome.storage.local.set(patch);
 }
 saveShortcut();
 
@@ -349,6 +385,70 @@ async function toggle(tab, { fromAction = false } = {}) {
   }
 }
 
+// ---------- Hold-to-Switch Tab Cycler ----------
+
+async function getCyclerTabs(windowId, activeTabId) {
+  const queryOpts = windowId != null ? { windowId } : { currentWindow: true };
+  const rawTabs = await chrome.tabs.query(queryOpts).catch(() => []);
+  return rawTabs
+    .filter((t) => {
+      const u = t.pendingUrl || t.url || '';
+      return !isFallbackPage(u) && !isPopupPage(u);
+    })
+    .sort((a, b) => a.index - b.index)
+    .map((t) => {
+      const url = t.pendingUrl || t.url || '';
+      let host = '';
+      if (url) {
+        try { host = new URL(url).hostname.replace(/^www\./, ''); } catch { host = ''; }
+      }
+      return {
+        tabId: t.id,
+        windowId: t.windowId,
+        index: t.index,
+        title: (t.title || '').trim() || url || 'Tab',
+        url,
+        host,
+        active: Boolean(t.active || (activeTabId != null && t.id === activeTabId)),
+        pinned: Boolean(t.pinned)
+      };
+    });
+}
+
+async function activateTabById(targetTabId) {
+  if (targetTabId == null) return false;
+  const target = await chrome.tabs.get(targetTabId).catch(() => null);
+  if (!target) return false;
+  await chrome.tabs.update(target.id, { active: true });
+  await chrome.windows.update(target.windowId, { focused: true }).catch(() => {});
+  return true;
+}
+
+chrome.runtime.onConnect.addListener((port) => {
+  if (port.name !== 'argon-cycler') return;
+  const winId = port.sender?.tab?.windowId;
+  const tabId = port.sender?.tab?.id;
+  let timer = null;
+  const push = () => {
+    clearTimeout(timer);
+    timer = setTimeout(async () => {
+      try {
+        const tabs = await getCyclerTabs(winId, tabId);
+        port.postMessage({ type: 'tabs-updated', tabs });
+      } catch { /* port closed */ }
+    }, 30);
+  };
+  const events = [
+    chrome.tabs.onCreated, chrome.tabs.onRemoved, chrome.tabs.onUpdated,
+    chrome.tabs.onMoved, chrome.tabs.onActivated, chrome.tabs.onAttached, chrome.tabs.onDetached
+  ];
+  for (const ev of events) ev?.addListener(push);
+  port.onDisconnect.addListener(() => {
+    clearTimeout(timer);
+    for (const ev of events) ev?.removeListener(push);
+  });
+});
+
 // ---------- Messages from the palette ----------
 
 chrome.runtime.onMessage.addListener((msg, sender, reply) => {
@@ -362,6 +462,8 @@ chrome.runtime.onMessage.addListener((msg, sender, reply) => {
   else if (msg.type === 'ping') run = Promise.resolve(warm()).then(() => true);
   else if (msg.type === 'toggle-palette-for-tab') run = sender.tab ? toggle(sender.tab) : Promise.resolve(false);
   else if (msg.type === 'newtab-init') run = handleNewTabInit(sender.tab);
+  else if (msg.type === 'cycler-tabs') run = getCyclerTabs(sender.tab?.windowId, sender.tab?.id);
+  else if (msg.type === 'activate-tab') run = activateTabById(msg.tabId);
   else if (msg.type === 'shortcuts') run = chrome.tabs.create({ url: 'chrome://extensions/shortcuts' });
   else if (msg.type === 'get-settings') run = loadSettings();
   else if (msg.type === 'save-settings') {
