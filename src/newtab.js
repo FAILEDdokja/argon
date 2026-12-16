@@ -423,11 +423,12 @@
         selfOpened = -1e9;
         return void reply('ok');
       }
+      const hadFocus = document.hasFocus();
       show();
       toggleInlinePalette();
       window.focus();
       input.focus({ preventScroll: true });
-      reply('ok');
+      reply(hadFocus ? 'ok' : 'ok-unfocused');
     }
   });
 
@@ -456,9 +457,15 @@
   }
   addEventListener('focus', () => { if (document.activeElement !== input && !isPaletteOpen) input.focus({ preventScroll: true }); });
 
+  let expandHandled = false;
+  const openExpandedOnLoad = location.hash === '#expanded';
   function show() {
     if (!app.hidden && app.classList.contains('ready')) return;
     app.hidden = false;
+    if (openExpandedOnLoad && !expandHandled) {
+      expandHandled = true;
+      openInlinePalette();
+    }
     requestAnimationFrame(() => {
       app.classList.add('ready');
       claimFocus();
