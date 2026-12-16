@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- **New Tab instant focus.** On startup with a single New Tab, or when `Alt+Space` is pressed on an unfocused `chrome://newtab/`, Argon replaces the tab with its own extension URL (`src/newtab.html` or `src/newtab.html#expanded`) so typing lands directly in Argon's input without pressing Tab.
 - **New Tab is one component.** The New Tab page now always stays open and owns its palette: the compact bar expands in place into the full palette and collapses back. It no longer closes itself and opens the toolbar popup when other tabs exist.
 - **Shortcut routing.** Alt+Space on a New Tab is forwarded by the background worker to the page by message. The tab's `chrome://newtab/` URL is recognised as the New Tab page instead of a restricted page.
 - **Fail-open startup.** The page appears immediately; settings and wallpaper load after.
