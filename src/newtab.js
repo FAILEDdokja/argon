@@ -48,6 +48,7 @@
   let remote = [];
   let sel = 0;
   let userMovedSel = false;
+  const selVisible = () => typed.trim() !== '' || userMovedSel;
   let seq = 0;
   let allowFill = true;
   let hoverIdx = -1;
@@ -183,7 +184,7 @@
     const frag = document.createDocumentFragment();
     rows.forEach((r, i) => {
       const li = document.createElement('li');
-      li.className = `row kind-${r.kind}` + (i === sel ? ' sel' : '');
+      li.className = `row kind-${r.kind}` + (i === sel && selVisible() ? ' sel' : '');
       li.setAttribute('role', 'option');
       li.id = 'nt-row-' + i;
       const text = document.createElement('span');
@@ -212,9 +213,10 @@
 
   function markSelected(scroll = true) {
     const els = list.children;
-    for (let i = 0; i < els.length; i++) els[i].classList.toggle('sel', i === sel);
-    input.setAttribute('aria-activedescendant', rows[sel] ? 'nt-row-' + sel : '');
-    if (scroll) els[sel]?.scrollIntoView({ block: 'nearest' });
+    const visible = selVisible();
+    for (let i = 0; i < els.length; i++) els[i].classList.toggle('sel', visible && i === sel);
+    input.setAttribute('aria-activedescendant', visible && rows[sel] ? 'nt-row-' + sel : '');
+    if (scroll && visible) els[sel]?.scrollIntoView({ block: 'nearest' });
   }
 
   function applyAutofill() {
@@ -285,8 +287,13 @@
 
   function move(d) {
     if (!rows.length) return;
-    userMovedSel = true;
-    sel = (sel + d + rows.length) % rows.length;
+    if (!selVisible()) {
+      userMovedSel = true;
+      sel = d > 0 ? 0 : rows.length - 1;
+    } else {
+      userMovedSel = true;
+      sel = (sel + d + rows.length) % rows.length;
+    }
     markSelected(true);
     if (input.value !== typed) {
       input.value = typed;
@@ -360,6 +367,7 @@
       if (parseScope(typed)) {
         typed = '';
         input.value = '';
+        userMovedSel = false;
         allowFill = false;
         return update();
       }
@@ -370,6 +378,7 @@
       if (typed) {
         typed = '';
         input.value = '';
+        userMovedSel = false;
         return update();
       }
       return;
@@ -378,7 +387,7 @@
     if (e.key === 'ArrowDown') { e.preventDefault(); return move(1); }
     if (e.key === 'ArrowUp') { e.preventDefault(); return move(-1); }
     if (e.key === 'Enter') { e.preventDefault(); return go(e, rows[sel]); }
-    if (e.key === 'Delete' && e.shiftKey && rows[sel]?.removable) {
+    if (e.key === 'Delete' && e.shiftKey && selVisible() && rows[sel]?.removable) {
       e.preventDefault();
       send({ type: 'remove', row: rows[sel] }).then(() => update());
       return;
@@ -396,7 +405,7 @@
     if (i === hoverIdx) return;
     list.children[hoverIdx]?.classList.remove('hover');
     hoverIdx = i;
-    if (i >= 0 && i !== sel) li.classList.add('hover');
+    if (i >= 0 && (i !== sel || !selVisible())) li.classList.add('hover');
   });
   list.addEventListener('mouseleave', () => { list.children[hoverIdx]?.classList.remove('hover'); hoverIdx = -1; });
   list.addEventListener('mousedown', (e) => e.preventDefault());
