@@ -224,6 +224,7 @@ input::selection { background: color-mix(in srgb, var(--accent) 38%, transparent
   let remote = [];       // Google suggestions for `typed`
   let sel = 0;
   let userMovedSel = false;
+  const selVisible = () => typed.trim() !== '' || userMovedSel;
   let seq = 0;
   let allowFill = true;  // no autofill right after you delete
   let lastFocus = null;
@@ -320,7 +321,7 @@ input::selection { background: color-mix(in srgb, var(--accent) 38%, transparent
     const frag = document.createDocumentFragment();
     rows.forEach((r, i) => {
       const li = document.createElement('li');
-      li.className = `row kind-${r.kind}` + (i === sel ? ' sel' : '');
+      li.className = `row kind-${r.kind}` + (i === sel && selVisible() ? ' sel' : '');
       li.setAttribute('role', 'option');
       li.id = 'argon-row-' + i;
       const text = document.createElement('span');
@@ -347,9 +348,10 @@ input::selection { background: color-mix(in srgb, var(--accent) 38%, transparent
 
   function markSelected(scroll = true) {
     const els = list.children;
-    for (let i = 0; i < els.length; i++) els[i].classList.toggle('sel', i === sel);
-    input.setAttribute('aria-activedescendant', rows[sel] ? 'argon-row-' + sel : '');
-    if (scroll) els[sel]?.scrollIntoView({ block: 'nearest' });
+    const visible = selVisible();
+    for (let i = 0; i < els.length; i++) els[i].classList.toggle('sel', visible && i === sel);
+    input.setAttribute('aria-activedescendant', visible && rows[sel] ? 'argon-row-' + sel : '');
+    if (scroll && visible) els[sel]?.scrollIntoView({ block: 'nearest' });
   }
 
   // Keep open tabs and bookmarks first, search suggestions next, and browsing history last.
@@ -440,8 +442,13 @@ input::selection { background: color-mix(in srgb, var(--accent) 38%, transparent
 
   function move(d) {
     if (!rows.length) return;
-    userMovedSel = true;
-    sel = (sel + d + rows.length) % rows.length;
+    if (!selVisible()) {
+      userMovedSel = true;
+      sel = d > 0 ? 0 : rows.length - 1;
+    } else {
+      userMovedSel = true;
+      sel = (sel + d + rows.length) % rows.length;
+    }
     markSelected();
     syncInputToTyped();
   }
@@ -746,6 +753,7 @@ input::selection { background: color-mix(in srgb, var(--accent) 38%, transparent
       if (inScope) {
         typed = '';
         input.value = '';
+        userMovedSel = false;
         allowFill = false;
         return update();
       }
@@ -755,7 +763,7 @@ input::selection { background: color-mix(in srgb, var(--accent) 38%, transparent
     if (k === 'ArrowDown') { console.debug('[argon:diag] handleKey', { branch: 'arrow-down', key: e.key, code: e.code }); e.preventDefault(); return move(1); }
     if (k === 'ArrowUp') { console.debug('[argon:diag] handleKey', { branch: 'arrow-up', key: e.key, code: e.code }); e.preventDefault(); return move(-1); }
     if (k === 'Enter') { console.debug('[argon:diag] handleKey', { branch: 'enter', key: e.key, code: e.code, rowKind: rows[sel]?.kind ?? null }); e.preventDefault(); return go(e, rows[sel]); }
-    if (k === 'Delete' && e.shiftKey && rows[sel]?.removable) { console.debug('[argon:diag] handleKey', { branch: 'shift-delete-forget', key: e.key, code: e.code }); e.preventDefault(); return forget(); }
+    if (k === 'Delete' && e.shiftKey && selVisible() && rows[sel]?.removable) { console.debug('[argon:diag] handleKey', { branch: 'shift-delete-forget', key: e.key, code: e.code }); e.preventDefault(); return forget(); }
     // Right arrow or End at the end of an autofill accepts it.
     if ((k === 'ArrowRight' || k === 'End') && input.selectionEnd === input.value.length && input.selectionStart < input.selectionEnd) {
       console.debug('[argon:diag] handleKey', { branch: 'autofill-accept', key: e.key, code: e.code });
@@ -776,7 +784,7 @@ input::selection { background: color-mix(in srgb, var(--accent) 38%, transparent
     if (i === hoverIdx) return;
     list.children[hoverIdx]?.classList.remove('hover');
     hoverIdx = i;
-    if (i >= 0 && i !== sel) li.classList.add('hover');
+    if (i >= 0 && (i !== sel || !selVisible())) li.classList.add('hover');
   });
   list.addEventListener('mouseleave', () => { list.children[hoverIdx]?.classList.remove('hover'); hoverIdx = -1; });
   list.addEventListener('mousedown', (e) => e.preventDefault()); // keep focus in the field
