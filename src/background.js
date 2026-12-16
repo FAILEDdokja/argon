@@ -230,6 +230,49 @@ chrome.runtime.onInstalled.addListener(({ reason }) => {
   ArgonRegistry.ensureRegistry();
   setupContextMenus();
   if (reason === 'install') chrome.tabs.create({ url: chrome.runtime.getURL('src/welcome.html') });
+  else claimStartupNewTab();
+});
+
+let startupNewTabHandled = false;
+async function replaceNewTabWithExtensionUrl(tab, hash = '') {
+  if (tab?.id == null || tab.windowId == null) return false;
+  const targetUrl = chrome.runtime.getURL(NEWTAB_PAGE) + hash;
+  const created = await chrome.tabs.create({
+    url: targetUrl,
+    windowId: tab.windowId,
+    index: tab.index,
+    active: true
+  }).catch(() => null);
+  if (!created?.id) return false;
+  await chrome.tabs.remove(tab.id).catch(() => {});
+  return true;
+}
+
+// Chromium focuses the address bar on chrome://newtab/ at startup; replacing a lone New Tab with the extension URL
+// hands initial focus to the page instead.
+async function claimStartupNewTab() {
+  if (startupNewTabHandled) return;
+  startupNewTabHandled = true;
+  try {
+    const allowIncognito = await chrome.extension.isAllowedIncognitoAccess().catch(() => false);
+    const wins = await chrome.windows.getAll({ populate: true, windowTypes: ['normal'] }).catch(() => []);
+    for (const win of wins) {
+      if (win.incognito && !allowIncognito) continue;
+      const tabs = win.tabs || [];
+      if (tabs.length !== 1) continue;
+      const onlyTab = tabs[0];
+      if (onlyTab.pinned) continue;
+      const url = onlyTab.pendingUrl || onlyTab.url || '';
+      if (isNewTabPage(url) || !isNewTabContext(url)) continue;
+      await replaceNewTabWithExtensionUrl(onlyTab);
+    }
+  } catch (err) {
+    console.debug('[argon:diag] startup.newtab_error', { error: String(err?.message || err) });
+  }
+}
+
+chrome.runtime.onStartup.addListener(() => {
+  claimStartupNewTab();
 });
 
 // Pages watch for the configured shortcuts where the browser delivers their key release.
@@ -330,16 +373,22 @@ async function toggle(tab, { fromAction = false } = {}) {
     // because the tab reports chrome://newtab/ and would otherwise look like a page argon cannot draw on.
     if (isNewTabContext(url)) {
       let reply = null;
-      for (let attempt = 0; attempt < 3 && reply !== 'ok'; attempt++) {
+      for (let attempt = 0; attempt < 3 && reply !== 'ok' && reply !== 'ok-unfocused'; attempt++) {
         reply = await chrome.tabs.sendMessage(tab.id, { type: 'toggle' }, { frameId: 0 }).catch(() => null);
-        if (reply !== 'ok') await new Promise((r) => setTimeout(r, 120)); // page still starting
+        if (reply !== 'ok' && reply !== 'ok-unfocused') await new Promise((r) => setTimeout(r, 120)); // page still starting
       }
       console.debug('[argon:diag] toggle.newtab', { tabId: tab.id, url, reply });
       warm();
       if (reply === 'ok') return;
+      if (reply === 'ok-unfocused') {
+        if (!isNewTabPage(url)) {
+          await replaceNewTabWithExtensionUrl(tab, '#expanded');
+        }
+        return;
+      }
       if (isNewTabPage(url)) return; // our page, just not ready: never pop up over it
       // A browser New Tab that argon doesn't own (override not active): take the tab over with argon's page.
-      await chrome.tabs.update(tab.id, { url: chrome.runtime.getURL(NEWTAB_PAGE) }).catch(() => {});
+      await replaceNewTabWithExtensionUrl(tab, '#expanded');
       return;
     }
 
