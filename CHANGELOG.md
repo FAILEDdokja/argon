@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- **No initial row highlight.** Opening the floating palette or New Tab inline palette with an empty query no longer highlights row 0 until the user presses an arrow key (or `Tab`) or types a query. First `ArrowDown` highlights row 0, first `ArrowUp` wraps to the last row, deleting the query back to empty hides the highlight again, and mouse hover works on row 0 while unhighlighted.
 - **New Tab instant focus.** On startup with a single New Tab, or when `Alt+Space` is pressed on an unfocused `chrome://newtab/`, Argon replaces the tab with its own extension URL (`src/newtab.html` or `src/newtab.html#expanded`) so typing lands directly in Argon's input without pressing Tab.
 - **New Tab is one component.** The New Tab page now always stays open and owns its palette: the compact bar expands in place into the full palette and collapses back. It no longer closes itself and opens the toolbar popup when other tabs exist.
 - **Shortcut routing.** Alt+Space on a New Tab is forwarded by the background worker to the page by message. The tab's `chrome://newtab/` URL is recognised as the New Tab page instead of a restricted page.
